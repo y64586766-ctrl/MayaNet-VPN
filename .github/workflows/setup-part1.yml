@@ -1,0 +1,633 @@
+name: Setup Part 1 (Core & Engines)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  setup1:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Core Project & VPN Engines
+        run: |
+          rm -f .github/workflows/build-maya.yml
+          cat << 'EOF' > /tmp/gen1.py
+          import os
+
+          def write_file(path, content):
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(content.lstrip("\n"))
+
+          write_file("settings.gradle.kts", """
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "MayaNetVPN"
+          include(":app")
+          """)
+
+          write_file("build.gradle.kts", """
+          plugins {
+              id("com.android.application") version "8.3.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          """)
+
+          write_file("gradle.properties", """
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=false
+          """)
+
+          write_file("app/build.gradle.kts", """
+          import java.util.Properties
+
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          val keystoreProps = Properties()
+          val keystorePropsFile = rootProject.file("keystore.properties")
+          if (keystorePropsFile.exists()) {
+              keystoreProps.load(keystorePropsFile.inputStream())
+          }
+
+          android {
+              namespace = "com.mayanets.vpn"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.mayanets.vpn"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0.0"
+              }
+
+              signingConfigs {
+                  create("release") {
+                      if (keystorePropsFile.exists()) {
+                          storeFile = file(keystoreProps.getProperty("storeFile"))
+                          storePassword = keystoreProps.getProperty("storePassword")
+                          keyAlias = keystoreProps.getProperty("keyAlias")
+                          keyPassword = keystoreProps.getProperty("keyPassword")
+                      }
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      signingConfig = signingConfigs.getByName("release")
+                      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+                  }
+              }
+
+              buildFeatures {
+                  buildConfig = true
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+
+              packaging {
+                  jniLibs {
+                      useLegacyPackaging = true
+                  }
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.12.0")
+              implementation("androidx.appcompat:appcompat:1.6.1")
+              implementation("androidx.activity:activity-ktx:1.8.2")
+              implementation("com.google.android.material:material:1.11.0")
+              implementation("androidx.drawerlayout:drawerlayout:1.2.0")
+              implementation("androidx.cardview:cardview:1.0.0")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+              implementation("com.github.mwiede:jsch:0.2.21")
+          }
+          """)
+
+          write_file("app/proguard-rules.pro", "# Keep rules\n")
+
+          write_file("app/src/main/AndroidManifest.xml", """
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@drawable/ic_maya_logo"
+                  android:label="Maya Net VPN"
+                  android:roundIcon="@drawable/ic_maya_logo"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.MayaNetVPN">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="file" />
+                          <data android:scheme="content" />
+                          <data android:mimeType="*/*" />
+                          <data android:pathPattern=".*\\\\.maya" />
+                      </intent-filter>
+                  </activity>
+
+                  <activity
+                      android:name=".ExportActivity"
+                      android:exported="false" />
+
+                  <service
+                      android:name=".MayaVpnService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse"
+                      android:permission="android.permission.BIND_VPN_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.net.VpnService" />
+                      </intent-filter>
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="vpn" />
+                  </service>
+
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
+              </application>
+          </manifest>
+          """)
+
+          write_file("app/src/main/res/values/themes.xml", """
+          <resources>
+              <style name="Theme.MayaNetVPN" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+                  <item name="colorPrimary">#1E6F34</item>
+                  <item name="colorPrimaryVariant">#155225</item>
+                  <item name="colorOnPrimary">#FFFFFF</item>
+                  <item name="colorSecondary">#1E6F34</item>
+                  <item name="android:statusBarColor">#1E6F34</item>
+              </style>
+          </resources>
+          """)
+
+          write_file("app/src/main/res/xml/file_paths.xml", """
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths>
+              <cache-path name="maya_exports" path="." />
+              <files-path name="maya_files" path="." />
+          </paths>
+          """)
+
+          write_file("app/src/main/res/drawable/ic_maya_logo.xml", """
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path android:fillColor="#1E6F34" android:pathData="M0,0h108v108h-108z" />
+              <path android:fillColor="#FFFFFF"
+                  android:pathData="M54,20L28,32v22c0,16.5 11.1,31.9 26,36c14.9,-4.1 26,-19.5 26,-36V32L54,20zM54,30l16,7.4v16.6c0,11.6 -7.2,22.4 -16,25.8c-8.8,-3.4 -16,-14.2 -16,-25.8V37.4L54,30z" />
+              <path android:fillColor="#A7F3D0"
+                  android:pathData="M43,53l7,7l15,-15l-4,-4l-11,11l-3,-3z" />
+          </vector>
+          """)
+
+          write_file("app/src/main/java/com/mayanets/vpn/Models.kt", """
+          package com.mayanets.vpn
+
+          import android.content.Context
+          import android.provider.Settings
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.security.MessageDigest
+          import java.text.SimpleDateFormat
+          import java.util.*
+
+          enum class ConnectionMode(val title: String, val group: String) {
+              SSH_DIRECT("Direct SSH", "SSH"),
+              SSH_PAYLOAD("SSH + HTTP Payload", "SSH"),
+              SSH_SSL("SSL / TLS (SNI) + SSH", "SSH"),
+              SSL_PAYLOAD("SSL + HTTP Payload", "SSH"),
+              HYSTERIA_UDP("Hysteria (UDP)", "TUNNEL"),
+              V2RAY_VLESS("V2Ray / VLESS / VMess", "TUNNEL");
+
+              companion object {
+                  fun fromName(name: String?): ConnectionMode =
+                      values().firstOrNull { it.name == name } ?: SSH_SSL
+              }
+          }
+
+          data class MayaConfig(
+              var id: String = UUID.randomUUID().toString(),
+              var name: String = "Maya Default Server",
+              var mode: ConnectionMode = ConnectionMode.SSH_SSL,
+              var sshHost: String = "",
+              var sshPort: Int = 443,
+              var sshUser: String = "",
+              var sshPass: String = "",
+              var sni: String = "",
+              var payload: String = "GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf][crlf]",
+              var proxyHost: String = "",
+              var proxyPort: Int = 8080,
+              var tunnelUri: String = "",
+              var locked: Boolean = false,
+              var blockRoot: Boolean = false,
+              var networkLock: String = "ALL",
+              var expireAt: Long = 0L,
+              var deviceAttest: Boolean = false,
+              var passwordLock: String = "",
+              var hwidLock: String = "",
+              var officialOnly: Boolean = false,
+              var renewalLink: String = "https://t.me/mayanets",
+              var htmlMessage: String = ""
+          ) {
+              fun toJson(): JSONObject = JSONObject().apply {
+                  put("id", id)
+                  put("name", name)
+                  put("mode", mode.name)
+                  put("sshHost", sshHost)
+                  put("sshPort", sshPort)
+                  put("sshUser", sshUser)
+                  put("sshPass", sshPass)
+                  put("sni", sni)
+                  put("payload", payload)
+                  put("proxyHost", proxyHost)
+                  put("proxyPort", proxyPort)
+                  put("tunnelUri", tunnelUri)
+                  put("locked", locked)
+                  put("blockRoot", blockRoot)
+                  put("networkLock", networkLock)
+                  put("expireAt", expireAt)
+                  put("deviceAttest", deviceAttest)
+                  put("passwordLock", passwordLock)
+                  put("hwidLock", hwidLock)
+                  put("officialOnly", officialOnly)
+                  put("renewalLink", renewalLink)
+                  put("htmlMessage", htmlMessage)
+              }
+
+              companion object {
+                  fun fromJson(o: JSONObject): MayaConfig = MayaConfig(
+                      id = o.optString("id", UUID.randomUUID().toString()),
+                      name = o.optString("name", "Maya Config"),
+                      mode = ConnectionMode.fromName(o.optString("mode")),
+                      sshHost = o.optString("sshHost", ""),
+                      sshPort = o.optInt("sshPort", 443),
+                      sshUser = o.optString("sshUser", ""),
+                      sshPass = o.optString("sshPass", ""),
+                      sni = o.optString("sni", ""),
+                      payload = o.optString("payload", ""),
+                      proxyHost = o.optString("proxyHost", ""),
+                      proxyPort = o.optInt("proxyPort", 8080),
+                      tunnelUri = o.optString("tunnelUri", ""),
+                      locked = o.optBoolean("locked", false),
+                      blockRoot = o.optBoolean("blockRoot", false),
+                      networkLock = o.optString("networkLock", "ALL"),
+                      expireAt = o.optLong("expireAt", 0L),
+                      deviceAttest = o.optBoolean("deviceAttest", false),
+                      passwordLock = o.optString("passwordLock", ""),
+                      hwidLock = o.optString("hwidLock", ""),
+                      officialOnly = o.optBoolean("officialOnly", false),
+                      renewalLink = o.optString("renewalLink", "https://t.me/mayanets"),
+                      htmlMessage = o.optString("htmlMessage", "")
+                  )
+              }
+          }
+
+          object PrefsStore {
+              private const val PREF = "maya_net_prefs"
+              private val logs = Collections.synchronizedList(mutableListOf<String>())
+              var logListener: (() -> Unit)? = null
+
+              fun getHwid(ctx: Context): String {
+                  val raw = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID) ?: "MAYA_DEV"
+                  val digest = MessageDigest.getInstance("SHA-256").digest(("MAYA:$raw").toByteArray())
+                  val hex = digest.joinToString("") { "%02X".format(it) }.take(16)
+                  return "${hex.substring(0,4)}-${hex.substring(4,8)}-${hex.substring(8,12)}-${hex.substring(12,16)}"
+              }
+
+              fun getActiveConfig(ctx: Context): MayaConfig {
+                  val sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                  val raw = sp.getString("active_config", null) ?: return MayaConfig()
+                  return try { MayaConfig.fromJson(JSONObject(raw)) } catch (_: Exception) { MayaConfig() }
+              }
+
+              fun saveActiveConfig(ctx: Context, cfg: MayaConfig) {
+                  val sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                  sp.edit().putString("active_config", cfg.toJson().toString()).apply()
+                  val list = getProfiles(ctx).toMutableList()
+                  val idx = list.indexOfFirst { it.id == cfg.id }
+                  if (idx >= 0) list[idx] = cfg else list.add(0, cfg)
+                  saveProfiles(ctx, list)
+              }
+
+              fun getProfiles(ctx: Context): List<MayaConfig> {
+                  val sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                  val raw = sp.getString("profiles_list", null) ?: return listOf(getActiveConfig(ctx))
+                  return try {
+                      val arr = JSONArray(raw)
+                      (0 until arr.length()).map { MayaConfig.fromJson(arr.getJSONObject(it)) }
+                  } catch (_: Exception) { listOf(getActiveConfig(ctx)) }
+              }
+
+              fun saveProfiles(ctx: Context, list: List<MayaConfig>) {
+                  val arr = JSONArray()
+                  list.forEach { arr.put(it.toJson()) }
+                  ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                      .edit().putString("profiles_list", arr.toString()).apply()
+              }
+
+              fun clearAll(ctx: Context) {
+                  ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().apply()
+              }
+
+              fun isDarkMode(ctx: Context): Boolean =
+                  ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean("dark_mode", false)
+
+              fun setDarkMode(ctx: Context, dark: Boolean) {
+                  ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean("dark_mode", dark).apply()
+              }
+
+              fun isHotspotProxyOn(ctx: Context): Boolean =
+                  ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean("hotspot_proxy", false)
+
+              fun setHotspotProxyOn(ctx: Context, on: Boolean) {
+                  ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean("hotspot_proxy", on).apply()
+              }
+
+              fun appendLog(msg: String) {
+                  val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+                  logs.add("[$time]$msg")
+                  if (logs.size > 300) logs.removeAt(0)
+                  logListener?.invoke()
+              }
+
+              fun getLogs(): List<String> = synchronized(logs) { logs.toList() }
+
+              fun clearLogs() {
+                  logs.clear()
+                  logListener?.invoke()
+              }
+          }
+          """)
+
+          write_file("app/src/main/java/com/mayanets/vpn/MayaCrypto.kt", """
+          package com.mayanets.vpn
+
+          import android.content.Context
+          import android.net.ConnectivityManager
+          import android.net.NetworkCapabilities
+          import android.util.Base64
+          import org.json.JSONObject
+          import java.io.File
+          import java.security.MessageDigest
+          import java.security.SecureRandom
+          import javax.crypto.Cipher
+          import javax.crypto.spec.GCMParameterSpec
+          import javax.crypto.spec.SecretKeySpec
+
+          object MayaCrypto {
+              private const val MAGIC = "MAYANET_V1"
+              private const val BASE_SECRET = "MayaNetVPN_2026_Secure_AES_Key_#9841"
+
+              private fun deriveKey(password: String): SecretKeySpec {
+                  val digest = MessageDigest.getInstance("SHA-256")
+                  val hash = digest.digest("$BASE_SECRET:$password".toByteArray(Charsets.UTF_8))
+                  return SecretKeySpec(hash, "AES")
+              }
+
+              fun encryptConfig(cfg: MayaConfig): String {
+                  val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+                  val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                  cipher.init(Cipher.ENCRYPT_MODE, deriveKey(cfg.passwordLock), GCMParameterSpec(128, iv))
+                  val cipherBytes = cipher.doFinal(cfg.toJson().toString().toByteArray(Charsets.UTF_8))
+
+                  val wrapper = JSONObject().apply {
+                      put("magic", MAGIC)
+                      put("hasPassword", cfg.passwordLock.isNotEmpty())
+                      put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
+                      put("data", Base64.encodeToString(cipherBytes, Base64.NO_WRAP))
+                  }
+                  return wrapper.toString(2)
+              }
+
+              fun requiresPassword(rawContent: String): Boolean {
+                  val obj = JSONObject(rawContent)
+                  if (obj.optString("magic") != MAGIC) throw IllegalArgumentException("Invalid .maya file format")
+                  return obj.optBoolean("hasPassword", false)
+              }
+
+              fun decryptConfig(rawContent: String, password: String = ""): MayaConfig {
+                  val obj = JSONObject(rawContent)
+                  if (obj.optString("magic") != MAGIC) throw IllegalArgumentException("Invalid .maya file format")
+                  val iv = Base64.decode(obj.getString("iv"), Base64.NO_WRAP)
+                  val data = Base64.decode(obj.getString("data"), Base64.NO_WRAP)
+                  val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                  cipher.init(Cipher.DECRYPT_MODE, deriveKey(password), GCMParameterSpec(128, iv))
+                  val plain = String(cipher.doFinal(data), Charsets.UTF_8)
+                  return MayaConfig.fromJson(JSONObject(plain))
+              }
+
+              fun validateSecurity(ctx: Context, cfg: MayaConfig): String? {
+                  if (cfg.expireAt > 0L && System.currentTimeMillis() > cfg.expireAt) {
+                      return "This configuration has expired. Tap 'Add time' to renew."
+                  }
+                  if (cfg.hwidLock.isNotEmpty()) {
+                      val myHwid = PrefsStore.getHwid(ctx)
+                      if (!myHwid.equals(cfg.hwidLock.trim(), ignoreCase = true)) {
+                          return "HWID Locked: This file is locked to another device."
+                      }
+                  }
+                  if (cfg.blockRoot && isDeviceRooted()) {
+                      return "Security Block: Rooted devices are blocked by this config."
+                  }
+                  if (cfg.networkLock != "ALL") {
+                      val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                      val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+                      val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                      val isCell = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+                      if (cfg.networkLock == "MOBILE" && !isCell) return "Network Lock: Mobile Data only."
+                      if (cfg.networkLock == "WIFI" && !isWifi) return "Network Lock: Wi-Fi only."
+                  }
+                  return null
+              }
+
+              private fun isDeviceRooted(): Boolean {
+                  val paths = arrayOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su")
+                  return paths.any { File(it).exists() }
+              }
+          }
+          """)
+
+          write_file("app/src/main/java/com/mayanets/vpn/SshEngine.kt", """
+          package com.mayanets.vpn
+
+          import com.jcraft.jsch.JSch
+          import com.jcraft.jsch.Session
+          import com.jcraft.jsch.SocketFactory
+          import java.io.InputStream
+          import java.io.OutputStream
+          import java.net.InetSocketAddress
+          import java.net.Socket
+          import javax.net.ssl.SNIHostName
+          import javax.net.ssl.SSLSocket
+          import javax.net.ssl.SSLSocketFactory
+
+          class SshEngine(private val vpnProtect: (Socket) -> Boolean) {
+              private var session: Session? = null
+
+              fun start(cfg: MayaConfig, localSocksPort: Int = 10808) {
+                  stop()
+                  val targetHost = cfg.sshHost.trim()
+                  val targetPort = cfg.sshPort
+                  val sniHost = cfg.sni.trim().ifEmpty { targetHost }
+
+                  require(targetHost.isNotEmpty()) { "SSH Host is empty. Configure SSH Settings first." }
+                  require(cfg.sshUser.isNotEmpty()) { "SSH Username is empty." }
+
+                  PrefsStore.appendLog("Connecting SSH ($targetHost:$targetPort) via${cfg.mode.title}...")
+
+                  val jsch = JSch()
+                  val s = jsch.getSession(cfg.sshUser.trim(), targetHost, targetPort)
+                  s.setPassword(cfg.sshPass)
+                  s.setConfig("StrictHostKeyChecking", "no")
+                  s.setConfig("PreferredAuthentications", "password,keyboard-interactive")
+                  s.socketFactory = object : SocketFactory {
+                      override fun createSocket(host: String, port: Int): Socket {
+                          return buildTunnelSocket(cfg, targetHost, targetPort, sniHost)
+                      }
+                      override fun getInputStream(socket: Socket): InputStream = socket.getInputStream()
+                      override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
+                  }
+
+                  s.connect(15000)
+                  s.setPortForwardingD("127.0.0.1", localSocksPort)
+                  session = s
+                  PrefsStore.appendLog("SSH Tunnel established! Local SOCKS5 on 127.0.0.1:$localSocksPort")
+              }
+
+              private fun buildTunnelSocket(cfg: MayaConfig, host: String, port: Int, sni: String): Socket {
+                  val dialHost = if ((cfg.mode == ConnectionMode.SSH_PAYLOAD) && cfg.proxyHost.isNotEmpty())
+                      cfg.proxyHost.trim() else host
+                  val dialPort = if ((cfg.mode == ConnectionMode.SSH_PAYLOAD) && cfg.proxyHost.isNotEmpty())
+                      cfg.proxyPort else port
+
+                  val rawSocket = Socket()
+                  vpnProtect(rawSocket)
+                  rawSocket.connect(InetSocketAddress(dialHost, dialPort), 12000)
+                  rawSocket.soTimeout = 15000
+
+                  return when (cfg.mode) {
+                      ConnectionMode.SSH_DIRECT -> rawSocket
+                      ConnectionMode.SSH_PAYLOAD -> {
+                          sendHttpPayload(rawSocket, cfg.payload, host, port, sni)
+                          rawSocket
+                      }
+                      ConnectionMode.SSH_SSL -> wrapTls(rawSocket, sni, port)
+                      ConnectionMode.SSL_PAYLOAD -> {
+                          val tls = wrapTls(rawSocket, sni, port)
+                          sendHttpPayload(tls, cfg.payload, host, port, sni)
+                          tls
+                      }
+                      else -> rawSocket
+                  }
+              }
+
+              private fun wrapTls(base: Socket, sni: String, port: Int): SSLSocket {
+                  PrefsStore.appendLog("Performing TLS handshake (SNI: $sni)...")
+                  val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                  val ssl = factory.createSocket(base, sni, port, true) as SSLSocket
+                  val params = ssl.sslParameters
+                  params.serverNames = listOf(SNIHostName(sni))
+                  ssl.sslParameters = params
+                  ssl.startHandshake()
+                  PrefsStore.appendLog("TLS connected (${ssl.session.protocol})")
+                  return ssl
+              }
+
+              private fun sendHttpPayload(socket: Socket, template: String, host: String, port: Int, sni: String) {
+                  val formatted = template
+                      .replace("[host_port]", "$host:$port")
+                      .replace("[host]", sni.ifEmpty { host })
+                      .replace("[port]", port.toString())
+                      .replace("[protocol]", "HTTP/1.1")
+                      .replace("[crlf]", "\\r\\n")
+                      .replace("[lf]", "\\n")
+                      .replace("[cr]", "\\r")
+                      .replace("[ua]", "Mozilla/5.0 (Linux; Android 14) MayaNetVPN/1.0")
+
+                  PrefsStore.appendLog("Injecting HTTP payload...")
+                  val out = socket.getOutputStream()
+                  val parts = formatted.split("[split]")
+                  for (i in parts.indices) {
+                      out.write(parts[i].toByteArray(Charsets.UTF_8))
+                      out.flush()
+                      if (i < parts.lastIndex) Thread.sleep(120)
+                  }
+                  val buf = ByteArray(1024)
+                  val read = socket.getInputStream().read(buf)
+                  if (read > 0) {
+                      val firstLine = String(buf, 0, read).lineSequence().firstOrNull().orEmpty()
+                      PrefsStore.appendLog("Payload response: $firstLine")
+                  }
+              }
+
+              fun stop() {
+                  try { session?.disconnect() } catch (_: Exception) {}
+                  session = null
+              }
+          }
+          """)
+          EOF
+          python3 /tmp/gen1.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "Add Maya Net VPN Part 1"
+          git push
