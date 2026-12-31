@@ -1,0 +1,2293 @@
+name: Build Maya Net VPN
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Generate Maya Net VPN Project
+        run: |
+          cat << 'EOF' > /tmp/gen_maya.py
+          import os
+
+          def write_file(path, content):
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(content.lstrip("\n"))
+
+          # 1. Gradle Root Files
+          write_file("settings.gradle.kts", """
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "MayaNetVPN"
+          include(":app")
+          """)
+
+          write_file("build.gradle.kts", """
+          plugins {
+              id("com.android.application") version "8.3.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          """)
+
+          write_file("gradle.properties", """
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=false
+          """)
+
+          # 2. App build.gradle.kts
+          write_file("app/build.gradle.kts", """
+          import java.util.Properties
+
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          val keystoreProps = Properties()
+          val keystorePropsFile = rootProject.file("keystore.properties")
+          if (keystorePropsFile.exists()) {
+              keystoreProps.load(keystorePropsFile.inputStream())
+          }
+
+          android {
+              namespace = "com.mayanets.vpn"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.mayanets.vpn"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0.0"
+              }
+
+              signingConfigs {
+                  create("release") {
+                      if (keystorePropsFile.exists()) {
+                          storeFile = file(keystoreProps.getProperty("storeFile"))
+                          storePassword = keystoreProps.getProperty("storePassword")
+                          keyAlias = keystoreProps.getProperty("keyAlias")
+                          keyPassword = keystoreProps.getProperty("keyPassword")
+                      }
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      signingConfig = signingConfigs.getByName("release")
+                      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+                  }
+              }
+
+              buildFeatures {
+                  buildConfig = true
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+
+              packaging {
+                  jniLibs {
+                      useLegacyPackaging = true
+                  }
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.12.0")
+              implementation("androidx.appcompat:appcompat:1.6.1")
+              implementation("androidx.activity:activity-ktx:1.8.2")
+              implementation("com.google.android.material:material:1.11.0")
+              implementation("androidx.drawerlayout:drawerlayout:1.2.0")
+              implementation("androidx.cardview:cardview:1.0.0")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+              implementation("com.github.mwiede:jsch:0.2.21")
+          }
+          """)
+
+          write_file("app/proguard-rules.pro", "# Keep rules\n")
+
+          # 3. AndroidManifest.xml
+          write_file("app/src/main/AndroidManifest.xml", """
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@drawable/ic_maya_logo"
+                  android:label="Maya Net VPN"
+                  android:roundIcon="@drawable/ic_maya_logo"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.MayaNetVPN">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="file" />
+                          <data android:scheme="content" />
+                          <data android:mimeType="*/*" />
+                          <data android:pathPattern=".*\\\\.maya" />
+                      </intent-filter>
+                  </activity>
+
+                  <activity
+                      android:name=".ExportActivity"
+                      android:exported="false" />
+
+                  <service
+                      android:name=".MayaVpnService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse"
+                      android:permission="android.permission.BIND_VPN_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.net.VpnService" />
+                      </intent-filter>
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="vpn" />
+                  </service>
+
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
+              </application>
+          </manifest>
+          """)
+
+          # 4. Resources (Theme, Logo, FilePaths)
+          write_file("app/src/main/res/values/themes.xml", """
+          <resources>
+              <style name="Theme.MayaNetVPN" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+                  <item name="colorPrimary">#1E6F34</item>
+                  <item name="colorPrimaryVariant">#155225</item>
+                  <item name="colorOnPrimary">#FFFFFF</item>
+                  <item name="colorSecondary">#1E6F34</item>
+                  <item name="android:statusBarColor">#1E6F34</item>
+              </style>
+          </resources>
+          """)
+
+          write_file("app/src/main/res/xml/file_paths.xml", """
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths>
+              <cache-path name="maya_exports" path="." />
+              <files-path name="maya_files" path="." />
+          </paths>
+          """)
+
+          write_file("app/src/main/res/drawable/ic_maya_logo.xml", """
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path android:fillColor="#1E6F34" android:pathData="M0,0h108v108h-108z" />
+              <path android:fillColor="#FFFFFF"
+                  android:pathData="M54,20L28,32v22c0,16.5 11.1,31.9 26,36c14.9,-4.1 26,-19.5 26,-36V32L54,20zM54,30l16,7.4v16.6c0,11.6 -7.2,22.4 -16,25.8c-8.8,-3.4 -16,-14.2 -16,-25.8V37.4L54,30z" />
+              <path android:fillColor="#A7F3D0"
+                  android:pathData="M43,53l7,7l15,-15l-4,-4l-11,11l-3,-3z" />
+          </vector>
+          """)
+
+          # 5. Kotlin: Models.kt
+          write_file("app/src/main/java/com/mayanets/vpn/Models.kt", """
+          package com.mayanets.vpn
+
+          import android.content.Context
+          import android.provider.Settings
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.security.MessageDigest
+          import java.text.SimpleDateFormat
+          import java.util.*
+
+          enum class ConnectionMode(val title: String, val group: String) {
+              SSH_DIRECT("Direct SSH", "SSH"),
+              SSH_PAYLOAD("SSH + HTTP Payload", "SSH"),
+              SSH_SSL("SSL / TLS (SNI) + SSH", "SSH"),
+              SSL_PAYLOAD("SSL + HTTP Payload", "SSH"),
+              HYSTERIA_UDP("Hysteria (UDP)", "TUNNEL"),
+              V2RAY_VLESS("V2Ray / VLESS / VMess", "TUNNEL");
+
+              companion object {
+                  fun fromName(name: String?): ConnectionMode =
+                      values().firstOrNull { it.name == name } ?: SSH_SSL
+              }
+          }
+
+          data class MayaConfig(
+              var id: String = UUID.randomUUID().toString(),
+              var name: String = "Maya Default Server",
+              var mode: ConnectionMode = ConnectionMode.SSH_SSL,
+              var sshHost: String = "",
+              var sshPort: Int = 443,
+              var sshUser: String = "",
+              var sshPass: String = "",
+              var sni: String = "",
+              var payload: String = "GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf][crlf]",
+              var proxyHost: String = "",
+              var proxyPort: Int = 8080,
+              var tunnelUri: String = "",
+              var locked: Boolean = false,
+              var blockRoot: Boolean = false,
+              var networkLock: String = "ALL",
+              var expireAt: Long = 0L,
+              var deviceAttest: Boolean = false,
+              var passwordLock: String = "",
+              var hwidLock: String = "",
+              var officialOnly: Boolean = false,
+              var renewalLink: String = "https://t.me/mayanets",
+              var htmlMessage: String = ""
+          ) {
+              fun toJson(): JSONObject = JSONObject().apply {
+                  put("id", id)
+                  put("name", name)
+                  put("mode", mode.name)
+                  put("sshHost", sshHost)
+                  put("sshPort", sshPort)
+                  put("sshUser", sshUser)
+                  put("sshPass", sshPass)
+                  put("sni", sni)
+                  put("payload", payload)
+                  put("proxyHost", proxyHost)
+                  put("proxyPort", proxyPort)
+                  put("tunnelUri", tunnelUri)
+                  put("locked", locked)
+                  put("blockRoot", blockRoot)
+                  put("networkLock", networkLock)
+                  put("expireAt", expireAt)
+                  put("deviceAttest", deviceAttest)
+                  put("passwordLock", passwordLock)
+                  put("hwidLock", hwidLock)
+                  put("officialOnly", officialOnly)
+                  put("renewalLink", renewalLink)
+                  put("htmlMessage", htmlMessage)
+              }
+
+              companion object {
+                  fun fromJson(o: JSONObject): MayaConfig = MayaConfig(
+                      id = o.optString("id", UUID.randomUUID().toString()),
+                      name = o.optString("name", "Maya Config"),
+                      mode = ConnectionMode.fromName(o.optString("mode")),
+                      sshHost = o.optString("sshHost", ""),
+                      sshPort = o.optInt("sshPort", 443),
+                      sshUser = o.optString("sshUser", ""),
+                      sshPass = o.optString("sshPass", ""),
+                      sni = o.optString("sni", ""),
+                      payload = o.optString("payload", ""),
+                      proxyHost = o.optString("proxyHost", ""),
+                      proxyPort = o.optInt("proxyPort", 8080),
+                      tunnelUri = o.optString("tunnelUri", ""),
+                      locked = o.optBoolean("locked", false),
+                      blockRoot = o.optBoolean("blockRoot", false),
+                      networkLock = o.optString("networkLock", "ALL"),
+                      expireAt = o.optLong("expireAt", 0L),
+                      deviceAttest = o.optBoolean("deviceAttest", false),
+                      passwordLock = o.optString("passwordLock", ""),
+                      hwidLock = o.optString("hwidLock", ""),
+                      officialOnly = o.optBoolean("officialOnly", false),
+                      renewalLink = o.optString("renewalLink", "https://t.me/mayanets"),
+                      htmlMessage = o.optString("htmlMessage", "")
+                  )
+              }
+          }
+
+          object PrefsStore {
+              private const val PREF = "maya_net_prefs"
+              private val logs = Collections.synchronizedList(mutableListOf<String>())
+              var logListener: (() -> Unit)? = null
+
+              fun getHwid(ctx: Context): String {
+                  val raw = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID) ?: "MAYA_DEV"
+                  val digest = MessageDigest.getInstance("SHA-256").digest(("MAYA:$raw").toByteArray())
+                  val hex = digest.joinToString("") { "%02X".format(it) }.take(16)
+                  return "${hex.substring(0,4)}-${hex.substring(4,8)}-${hex.substring(8,12)}-${hex.substring(12,16)}"
+              }
+
+              fun getActiveConfig(ctx: Context): MayaConfig {
+                  val sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                  val raw = sp.getString("active_config", null) ?: return MayaConfig()
+                  return try { MayaConfig.fromJson(JSONObject(raw)) } catch (_: Exception) { MayaConfig() }
+              }
+
+              fun saveActiveConfig(ctx: Context, cfg: MayaConfig) {
+                  val sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                  sp.edit().putString("active_config", cfg.toJson().toString()).apply()
+                  val list = getProfiles(ctx).toMutableList()
+                  val idx = list.indexOfFirst { it.id == cfg.id }
+                  if (idx >= 0) list[idx] = cfg else list.add(0, cfg)
+                  saveProfiles(ctx, list)
+              }
+
+              fun getProfiles(ctx: Context): List<MayaConfig> {
+                  val sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                  val raw = sp.getString("profiles_list", null) ?: return listOf(getActiveConfig(ctx))
+                  return try {
+                      val arr = JSONArray(raw)
+                      (0 until arr.length()).map { MayaConfig.fromJson(arr.getJSONObject(it)) }
+                  } catch (_: Exception) { listOf(getActiveConfig(ctx)) }
+              }
+
+              fun saveProfiles(ctx: Context, list: List<MayaConfig>) {
+                  val arr = JSONArray()
+                  list.forEach { arr.put(it.toJson()) }
+                  ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                      .edit().putString("profiles_list", arr.toString()).apply()
+              }
+
+              fun clearAll(ctx: Context) {
+                  ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().apply()
+              }
+
+              fun isDarkMode(ctx: Context): Boolean =
+                  ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean("dark_mode", false)
+
+              fun setDarkMode(ctx: Context, dark: Boolean) {
+                  ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean("dark_mode", dark).apply()
+              }
+
+              fun isHotspotProxyOn(ctx: Context): Boolean =
+                  ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean("hotspot_proxy", false)
+
+              fun setHotspotProxyOn(ctx: Context, on: Boolean) {
+                  ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean("hotspot_proxy", on).apply()
+              }
+
+              fun appendLog(msg: String) {
+                  val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+                  logs.add("[$time] $msg")
+                  if (logs.size > 300) logs.removeAt(0)
+                  logListener?.invoke()
+              }
+
+              fun getLogs(): List<String> = synchronized(logs) { logs.toList() }
+
+              fun clearLogs() {
+                  logs.clear()
+                  logListener?.invoke()
+              }
+          }
+          """)
+
+          # 6. Kotlin: MayaCrypto.kt
+          write_file("app/src/main/java/com/mayanets/vpn/MayaCrypto.kt", """
+          package com.mayanets.vpn
+
+          import android.content.Context
+          import android.net.ConnectivityManager
+          import android.net.NetworkCapabilities
+          import android.util.Base64
+          import org.json.JSONObject
+          import java.io.File
+          import java.security.MessageDigest
+          import java.security.SecureRandom
+          import javax.crypto.Cipher
+          import javax.crypto.spec.GCMParameterSpec
+          import javax.crypto.spec.SecretKeySpec
+
+          object MayaCrypto {
+              private const val MAGIC = "MAYANET_V1"
+              private const val BASE_SECRET = "MayaNetVPN_2026_Secure_AES_Key_#9841"
+
+              private fun deriveKey(password: String): SecretKeySpec {
+                  val digest = MessageDigest.getInstance("SHA-256")
+                  val hash = digest.digest("$BASE_SECRET:$password".toByteArray(Charsets.UTF_8))
+                  return SecretKeySpec(hash, "AES")
+              }
+
+              fun encryptConfig(cfg: MayaConfig): String {
+                  val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+                  val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                  cipher.init(Cipher.ENCRYPT_MODE, deriveKey(cfg.passwordLock), GCMParameterSpec(128, iv))
+                  val cipherBytes = cipher.doFinal(cfg.toJson().toString().toByteArray(Charsets.UTF_8))
+
+                  val wrapper = JSONObject().apply {
+                      put("magic", MAGIC)
+                      put("hasPassword", cfg.passwordLock.isNotEmpty())
+                      put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
+                      put("data", Base64.encodeToString(cipherBytes, Base64.NO_WRAP))
+                  }
+                  return wrapper.toString(2)
+              }
+
+              fun requiresPassword(rawContent: String): Boolean {
+                  val obj = JSONObject(rawContent)
+                  if (obj.optString("magic") != MAGIC) throw IllegalArgumentException("Invalid .maya file format")
+                  return obj.optBoolean("hasPassword", false)
+              }
+
+              fun decryptConfig(rawContent: String, password: String = ""): MayaConfig {
+                  val obj = JSONObject(rawContent)
+                  if (obj.optString("magic") != MAGIC) throw IllegalArgumentException("Invalid .maya file format")
+                  val iv = Base64.decode(obj.getString("iv"), Base64.NO_WRAP)
+                  val data = Base64.decode(obj.getString("data"), Base64.NO_WRAP)
+                  val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                  cipher.init(Cipher.DECRYPT_MODE, deriveKey(password), GCMParameterSpec(128, iv))
+                  val plain = String(cipher.doFinal(data), Charsets.UTF_8)
+                  return MayaConfig.fromJson(JSONObject(plain))
+              }
+
+              fun validateSecurity(ctx: Context, cfg: MayaConfig): String? {
+                  if (cfg.expireAt > 0L && System.currentTimeMillis() > cfg.expireAt) {
+                      return "This configuration has expired. Tap 'Add time' to renew."
+                  }
+                  if (cfg.hwidLock.isNotEmpty()) {
+                      val myHwid = PrefsStore.getHwid(ctx)
+                      if (!myHwid.equals(cfg.hwidLock.trim(), ignoreCase = true)) {
+                          return "HWID Locked: This file is locked to another device."
+                      }
+                  }
+                  if (cfg.blockRoot && isDeviceRooted()) {
+                      return "Security Block: Rooted devices are blocked by this config."
+                  }
+                  if (cfg.networkLock != "ALL") {
+                      val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                      val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+                      val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                      val isCell = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+                      if (cfg.networkLock == "MOBILE" && !isCell) return "Network Lock: Mobile Data only."
+                      if (cfg.networkLock == "WIFI" && !isWifi) return "Network Lock: Wi-Fi only."
+                  }
+                  return null
+              }
+
+              private fun isDeviceRooted(): Boolean {
+                  val paths = arrayOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su")
+                  return paths.any { File(it).exists() }
+              }
+          }
+          """)
+
+          # 7. Kotlin: SshEngine.kt
+          write_file("app/src/main/java/com/mayanets/vpn/SshEngine.kt", """
+          package com.mayanets.vpn
+
+          import com.jcraft.jsch.JSch
+          import com.jcraft.jsch.Session
+          import com.jcraft.jsch.SocketFactory
+          import java.io.InputStream
+          import java.io.OutputStream
+          import java.net.InetSocketAddress
+          import java.net.Socket
+          import javax.net.ssl.SNIHostName
+          import javax.net.ssl.SSLSocket
+          import javax.net.ssl.SSLSocketFactory
+
+          class SshEngine(private val vpnProtect: (Socket) -> Boolean) {
+              private var session: Session? = null
+
+              fun start(cfg: MayaConfig, localSocksPort: Int = 10808) {
+                  stop()
+                  val targetHost = cfg.sshHost.trim()
+                  val targetPort = cfg.sshPort
+                  val sniHost = cfg.sni.trim().ifEmpty { targetHost }
+
+                  require(targetHost.isNotEmpty()) { "SSH Host is empty. Configure SSH Settings first." }
+                  require(cfg.sshUser.isNotEmpty()) { "SSH Username is empty." }
+
+                  PrefsStore.appendLog("Connecting SSH ($targetHost:$targetPort) via ${cfg.mode.title}...")
+
+                  val jsch = JSch()
+                  val s = jsch.getSession(cfg.sshUser.trim(), targetHost, targetPort)
+                  s.setPassword(cfg.sshPass)
+                  s.setConfig("StrictHostKeyChecking", "no")
+                  s.setConfig("PreferredAuthentications", "password,keyboard-interactive")
+                  s.socketFactory = object : SocketFactory {
+                      override fun createSocket(host: String, port: Int): Socket {
+                          return buildTunnelSocket(cfg, targetHost, targetPort, sniHost)
+                      }
+                      override fun getInputStream(socket: Socket): InputStream = socket.getInputStream()
+                      override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
+                  }
+
+                  s.connect(15000)
+                  s.setPortForwardingL(localSocksPort)
+                  session = s
+                  PrefsStore.appendLog("SSH Tunnel established! Local SOCKS5 on 127.0.0.1:$localSocksPort")
+              }
+
+              private fun buildTunnelSocket(cfg: MayaConfig, host: String, port: Int, sni: String): Socket {
+                  val dialHost = if ((cfg.mode == ConnectionMode.SSH_PAYLOAD) && cfg.proxyHost.isNotEmpty())
+                      cfg.proxyHost.trim() else host
+                  val dialPort = if ((cfg.mode == ConnectionMode.SSH_PAYLOAD) && cfg.proxyHost.isNotEmpty())
+                      cfg.proxyPort else port
+
+                  val rawSocket = Socket()
+                  vpnProtect(rawSocket)
+                  rawSocket.connect(InetSocketAddress(dialHost, dialPort), 12000)
+                  rawSocket.soTimeout = 15000
+
+                  return when (cfg.mode) {
+                      ConnectionMode.SSH_DIRECT -> rawSocket
+                      ConnectionMode.SSH_PAYLOAD -> {
+                          sendHttpPayload(rawSocket, cfg.payload, host, port, sni)
+                          rawSocket
+                      }
+                      ConnectionMode.SSH_SSL -> wrapTls(rawSocket, sni, port)
+                      ConnectionMode.SSL_PAYLOAD -> {
+                          val tls = wrapTls(rawSocket, sni, port)
+                          sendHttpPayload(tls, cfg.payload, host, port, sni)
+                          tls
+                      }
+                      else -> rawSocket
+                  }
+              }
+
+              private fun wrapTls(base: Socket, sni: String, port: Int): SSLSocket {
+                  PrefsStore.appendLog("Performing TLS handshake (SNI: $sni)...")
+                  val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                  val ssl = factory.createSocket(base, sni, port, true) as SSLSocket
+                  val params = ssl.sslParameters
+                  params.serverNames = listOf(SNIHostName(sni))
+                  ssl.sslParameters = params
+                  ssl.startHandshake()
+                  PrefsStore.appendLog("TLS connected (${ssl.session.protocol})")
+                  return ssl
+              }
+
+              private fun sendHttpPayload(socket: Socket, template: String, host: String, port: Int, sni: String) {
+                  val formatted = template
+                      .replace("[host_port]", "$host:$port")
+                      .replace("[host]", sni.ifEmpty { host })
+                      .replace("[port]", port.toString())
+                      .replace("[protocol]", "HTTP/1.1")
+                      .replace("[crlf]", "\\r\\n")
+                      .replace("[lf]", "\\n")
+                      .replace("[cr]", "\\r")
+                      .replace("[ua]", "Mozilla/5.0 (Linux; Android 14) MayaNetVPN/1.0")
+
+                  PrefsStore.appendLog("Injecting HTTP payload...")
+                  val out = socket.getOutputStream()
+                  val parts = formatted.split("[split]")
+                  for (i in parts.indices) {
+                      out.write(parts[i].toByteArray(Charsets.UTF_8))
+                      out.flush()
+                      if (i < parts.lastIndex) Thread.sleep(120)
+                  }
+                  val buf = ByteArray(1024)
+                  val read = socket.getInputStream().read(buf)
+                  if (read > 0) {
+                      val firstLine = String(buf, 0, read).lineSequence().firstOrNull().orEmpty()
+                      PrefsStore.appendLog("Payload response: $firstLine")
+                  }
+              }
+
+              fun stop() {
+                  try { session?.disconnect() } catch (_: Exception) {}
+                  session = null
+              }
+          }
+          """)
+
+          # 8. Kotlin: TunnelEngine.kt (V2Ray / VLESS / VMess / Trojan / Hysteria UDP)
+          write_file("app/src/main/java/com/mayanets/vpn/TunnelEngine.kt", """
+          package com.mayanets.vpn
+
+          import android.content.Context
+          import android.net.Uri
+          import android.util.Base64
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.File
+
+          class TunnelEngine(private val ctx: Context) {
+              private var process: Process? = null
+
+              fun start(cfg: MayaConfig, localSocksPort: Int = 10808) {
+                  stop()
+                  val uriStr = cfg.tunnelUri.trim()
+                  require(uriStr.isNotEmpty()) { "V2Ray / Hysteria link is empty. Add it in Tunnel Settings." }
+
+                  val nativeDir = ctx.applicationInfo.nativeLibraryDir
+                  val xrayBin = File(nativeDir, "libxray.so")
+                  require(xrayBin.exists()) { "Core engine libxray.so not found in nativeLibraryDir." }
+
+                  val xrayJson = buildXrayConfig(uriStr, cfg.sni.trim(), localSocksPort)
+                  val cfgFile = File(ctx.filesDir, "maya_xray.json")
+                  cfgFile.writeText(xrayJson.toString(2))
+
+                  PrefsStore.appendLog("Starting Xray/Hysteria core on 127.0.0.1:$localSocksPort...")
+                  val pb = ProcessBuilder(xrayBin.absolutePath, "run", "-c", cfgFile.absolutePath)
+                  pb.redirectErrorStream(true)
+                  process = pb.start()
+
+                  Thread {
+                      try {
+                          process?.inputStream?.bufferedReader()?.forEachLine { line ->
+                              if (line.isNotBlank()) PrefsStore.appendLog(line.take(140))
+                          }
+                      } catch (_: Exception) {}
+                  }.start()
+              }
+
+              private fun buildXrayConfig(rawUri: String, overrideSni: String, socksPort: Int): JSONObject {
+                  val outbound = when {
+                      rawUri.startsWith("vless://") -> parseVless(rawUri, overrideSni)
+                      rawUri.startsWith("vmess://") -> parseVmess(rawUri, overrideSni)
+                      rawUri.startsWith("trojan://") -> parseTrojan(rawUri, overrideSni)
+                      rawUri.startsWith("hysteria2://") || rawUri.startsWith("hy2://") -> parseHysteria2(rawUri, overrideSni)
+                      else -> throw IllegalArgumentException("Unsupported URI scheme. Use vless://, vmess://, trojan://, or hysteria2://")
+                  }
+
+                  return JSONObject().apply {
+                      put("log", JSONObject().put("loglevel", "warning"))
+                      put("inbounds", JSONArray().put(JSONObject().apply {
+                          put("port", socksPort)
+                          put("listen", "127.0.0.1")
+                          put("protocol", "socks")
+                          put("settings", JSONObject().put("udp", true))
+                      }))
+                      put("outbounds", JSONArray().put(outbound))
+                  }
+              }
+
+              private fun parseVless(raw: String, overrideSni: String): JSONObject {
+                  val u = Uri.parse(raw)
+                  val uuid = u.userInfo ?: ""
+                  val host = u.host ?: ""
+                  val port = if (u.port > 0) u.port else 443
+                  val security = u.getQueryParameter("security") ?: "none"
+                  val sni = overrideSni.ifEmpty { u.getQueryParameter("sni") ?: host }
+                  val type = u.getQueryParameter("type") ?: "tcp"
+                  val path = u.getQueryParameter("path") ?: "/"
+                  val wsHost = u.getQueryParameter("host") ?: sni
+
+                  val stream = JSONObject().put("network", type).put("security", security)
+                  if (security == "tls") {
+                      stream.put("tlsSettings", JSONObject().put("serverName", sni).put("allowInsecure", true))
+                  }
+                  if (type == "ws") {
+                      stream.put("wsSettings", JSONObject().put("path", path).put("headers", JSONObject().put("Host", wsHost)))
+                  } else if (type == "grpc") {
+                      stream.put("grpcSettings", JSONObject().put("serviceName", u.getQueryParameter("serviceName") ?: ""))
+                  }
+
+                  return JSONObject().apply {
+                      put("protocol", "vless")
+                      put("settings", JSONObject().put("vnext", JSONArray().put(JSONObject().apply {
+                          put("address", host)
+                          put("port", port)
+                          put("users", JSONArray().put(JSONObject().apply {
+                              put("id", uuid)
+                              put("encryption", u.getQueryParameter("encryption") ?: "none")
+                              u.getQueryParameter("flow")?.let { if (it.isNotEmpty()) put("flow", it) }
+                          }))
+                      })))
+                      put("streamSettings", stream)
+                  }
+              }
+
+              private fun parseVmess(raw: String, overrideSni: String): JSONObject {
+                  val b64 = raw.removePrefix("vmess://")
+                  val json = JSONObject(String(Base64.decode(b64, Base64.DEFAULT)))
+                  val host = json.getString("add")
+                  val port = json.optString("port", "443").toInt()
+                  val uuid = json.getString("id")
+                  val net = json.optString("net", "tcp")
+                  val tls = json.optString("tls", "")
+                  val sni = overrideSni.ifEmpty { json.optString("sni", json.optString("host", host)) }
+
+                  val stream = JSONObject().put("network", net).put("security", if (tls == "tls") "tls" else "none")
+                  if (tls == "tls") {
+                      stream.put("tlsSettings", JSONObject().put("serverName", sni).put("allowInsecure", true))
+                  }
+                  if (net == "ws") {
+                      stream.put("wsSettings", JSONObject()
+                          .put("path", json.optString("path", "/"))
+                          .put("headers", JSONObject().put("Host", json.optString("host", sni))))
+                  }
+
+                  return JSONObject().apply {
+                      put("protocol", "vmess")
+                      put("settings", JSONObject().put("vnext", JSONArray().put(JSONObject().apply {
+                          put("address", host)
+                          put("port", port)
+                          put("users", JSONArray().put(JSONObject().apply {
+                              put("id", uuid)
+                              put("alterId", json.optString("aid", "0").toIntOrNull() ?: 0)
+                              put("security", "auto")
+                          }))
+                      })))
+                      put("streamSettings", stream)
+                  }
+              }
+
+              private fun parseTrojan(raw: String, overrideSni: String): JSONObject {
+                  val u = Uri.parse(raw)
+                  val pass = u.userInfo ?: ""
+                  val host = u.host ?: ""
+                  val port = if (u.port > 0) u.port else 443
+                  val sni = overrideSni.ifEmpty { u.getQueryParameter("sni") ?: host }
+
+                  return JSONObject().apply {
+                      put("protocol", "trojan")
+                      put("settings", JSONObject().put("servers", JSONArray().put(JSONObject().apply {
+                          put("address", host)
+                          put("port", port)
+                          put("password", pass)
+                      })))
+                      put("streamSettings", JSONObject()
+                          .put("network", u.getQueryParameter("type") ?: "tcp")
+                          .put("security", "tls")
+                          .put("tlsSettings", JSONObject().put("serverName", sni).put("allowInsecure", true)))
+                  }
+              }
+
+              private fun parseHysteria2(raw: String, overrideSni: String): JSONObject {
+                  val normalized = raw.replaceFirst("hy2://", "hysteria2://")
+                  val u = Uri.parse(normalized)
+                  val pass = u.userInfo ?: ""
+                  val host = u.host ?: ""
+                  val port = if (u.port > 0) u.port else 443
+                  val sni = overrideSni.ifEmpty { u.getQueryParameter("sni") ?: host }
+
+                  return JSONObject().apply {
+                      put("protocol", "hysteria")
+                      put("settings", JSONObject().apply {
+                          put("version", 2)
+                          put("address", host)
+                          put("port", port)
+                      })
+                      put("streamSettings", JSONObject().apply {
+                          put("network", "hysteria")
+                          put("security", "tls")
+                          put("hysteriaSettings", JSONObject().put("version", 2).put("auth", pass))
+                          put("tlsSettings", JSONObject().put("serverName", sni).put("allowInsecure", true))
+                      })
+                  }
+              }
+
+              fun stop() {
+                  try { process?.destroy() } catch (_: Exception) {}
+                  process = null
+              }
+          }
+          """)
+
+          # 9. Kotlin: MayaVpnService.kt
+          write_file("app/src/main/java/com/mayanets/vpn/MayaVpnService.kt", """
+          package com.mayanets.vpn
+
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.content.Intent
+          import android.net.LocalServerSocket
+          import android.net.LocalSocket
+          import android.net.LocalSocketAddress
+          import android.net.TrafficStats
+          import android.net.VpnService
+          import android.os.Build
+          import android.os.ParcelFileDescriptor
+          import android.os.Process
+          import androidx.core.app.NotificationCompat
+          import kotlinx.coroutines.*
+          import java.io.File
+
+          class MayaVpnService : VpnService() {
+              companion object {
+                  const val ACTION_START = "com.mayanets.vpn.START"
+                  const val ACTION_STOP = "com.mayanets.vpn.STOP"
+                  @Volatile var isConnected = false
+                  @Volatile var statusText = "Status Unknown"
+                  @Volatile var subStatusText = "Ready to connect"
+                  var stateListener: (() -> Unit)? = null
+              }
+
+              private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+              private var tunInterface: ParcelFileDescriptor? = null
+              private var tun2socksProc: Process? = null
+              private var sshEngine: SshEngine? = null
+              private var tunnelEngine: TunnelEngine? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == ACTION_STOP) {
+                      stopVpn()
+                      return START_NOT_STICKY
+                  }
+                  startForegroundNotification("Connecting...")
+                  scope.launch { startVpn() }
+                  return START_STICKY
+              }
+
+              private suspend fun startVpn() {
+                  val cfg = PrefsStore.getActiveConfig(this)
+                  val err = MayaCrypto.validateSecurity(this, cfg)
+                  if (err != null) {
+                      PrefsStore.appendLog("BLOCKED: $err")
+                      updateState(false, "Connection Blocked", err)
+                      stopSelf()
+                      return
+                  }
+
+                  updateState(false, "Connecting...", "Starting ${cfg.mode.title}")
+                  try {
+                      if (cfg.mode.group == "SSH") {
+                          sshEngine = SshEngine { protect(it) }.also { it.start(cfg, 10808) }
+                      } else {
+                          tunnelEngine = TunnelEngine(this).also { it.start(cfg, 10808) }
+                          delay(900)
+                      }
+
+                      val builder = Builder()
+                          .setSession("Maya Net VPN")
+                          .setMtu(1500)
+                          .addAddress("10.0.0.2", 30)
+                          .addRoute("0.0.0.0", 0)
+                          .addDnsServer("1.1.1.1")
+                          .addDnsServer("8.8.8.8")
+                      try { builder.addDisallowedApplication(packageName) } catch (_: Exception) {}
+
+                      tunInterface = builder.establish() ?: throw IllegalStateException("TUN interface denied")
+                      startTun2Socks(tunInterface!!)
+
+                      updateState(true, "Connected", "Protected via ${cfg.name}")
+                      startForegroundNotification("Connected - ${cfg.name}")
+                      PrefsStore.appendLog("VPN Connected (${cfg.name})")
+                      monitorExpiryAndSpeed(cfg)
+                  } catch (e: Exception) {
+                      PrefsStore.appendLog("Error: ${e.message}")
+                      updateState(false, "Disconnected", e.message ?: "Connection failed")
+                      stopVpn()
+                  }
+              }
+
+              private fun startTun2Socks(pfd: ParcelFileDescriptor) {
+                  val tunBin = File(applicationInfo.nativeLibraryDir, "libtun2socks.so")
+                  if (!tunBin.exists()) {
+                      PrefsStore.appendLog("Notice: libtun2socks.so missing; SOCKS5 active on 127.0.0.1:10808")
+                      return
+                  }
+                  val sockFile = File(filesDir, "sock_path")
+                  if (sockFile.exists()) sockFile.delete()
+
+                  val localSocket = LocalSocket()
+                  localSocket.bind(LocalSocketAddress(sockFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+                  val server = LocalServerSocket(localSocket.fileDescriptor)
+
+                  val cmd = listOf(
+                      tunBin.absolutePath,
+                      "--netif-ipaddr", "10.0.0.2",
+                      "--netif-netmask", "255.255.255.252",
+                      "--socks-server-addr", "127.0.0.1:10808",
+                      "--tunmtu", "1500",
+                      "--sock-path", sockFile.absolutePath,
+                      "--enable-udprelay",
+                      "--loglevel", "2"
+                  )
+                  tun2socksProc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+
+                  scope.launch {
+                      try {
+                          val client = server.accept()
+                          client.setFileDescriptorsForSend(arrayOf(pfd.fileDescriptor))
+                          client.outputStream.write(42)
+                          client.outputStream.flush()
+                          client.close()
+                          server.close()
+                      } catch (e: Exception) {
+                          PrefsStore.appendLog("TUN FD error: ${e.message}")
+                      }
+                  }
+              }
+
+              private suspend fun monitorExpiryAndSpeed(cfg: MayaConfig) {
+                  val uid = Process.myUid()
+                  var lastRx = TrafficStats.getUidRxBytes(uid)
+                  var lastTx = TrafficStats.getUidTxBytes(uid)
+                  while (isConnected) {
+                      delay(1000)
+                      if (cfg.expireAt > 0L && System.currentTimeMillis() > cfg.expireAt) {
+                          PrefsStore.appendLog("Configuration expired during session.")
+                          stopVpn()
+                          break
+                      }
+                      val rx = TrafficStats.getUidRxBytes(uid)
+                      val tx = TrafficStats.getUidTxBytes(uid)
+                      val dRx = ((rx - lastRx).coerceAtLeast(0)) / 1024.0
+                      val dTx = ((tx - lastTx).coerceAtLeast(0)) / 1024.0
+                      lastRx = rx; lastTx = tx
+                      subStatusText = String.format("↓ %.1f KB/s   ↑ %.1f KB/s", dRx, dTx)
+                      stateListener?.invoke()
+                  }
+              }
+
+              private fun stopVpn() {
+                  isConnected = false
+                  sshEngine?.stop()
+                  tunnelEngine?.stop()
+                  try { tun2socksProc?.destroy() } catch (_: Exception) {}
+                  try { tunInterface?.close() } catch (_: Exception) {}
+                  tun2socksProc = null
+                  tunInterface = null
+                  updateState(false, "Disconnected", "Ready to connect")
+                  stopForeground(STOP_FOREGROUND_REMOVE)
+                  stopSelf()
+              }
+
+              private fun updateState(connected: Boolean, status: String, sub: String) {
+                  isConnected = connected
+                  statusText = status
+                  subStatusText = sub
+                  stateListener?.invoke()
+              }
+
+              private fun startForegroundNotification(text: String) {
+                  val chId = "maya_vpn_channel"
+                  val nm = getSystemService(NotificationManager::class.java)
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      nm.createNotificationChannel(NotificationChannel(chId, "Maya Net VPN", NotificationManager.IMPORTANCE_LOW))
+                  }
+                  val pi = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+                  val notif = NotificationCompat.Builder(this, chId)
+                      .setContentTitle("Maya Net VPN")
+                      .setContentText(text)
+                      .setSmallIcon(R.drawable.ic_maya_logo)
+                      .setContentIntent(pi)
+                      .setOngoing(true)
+                      .build()
+                  startForeground(1, notif)
+              }
+
+              override fun onDestroy() {
+                  scope.cancel()
+                  super.onDestroy()
+              }
+          }
+          """)
+
+          # 10. Kotlin: ToolsHelper.kt (Check IP & Host Checker)
+          write_file("app/src/main/java/com/mayanets/vpn/ToolsHelper.kt", """
+          package com.mayanets.vpn
+
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.withContext
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.InetSocketAddress
+          import java.net.Socket
+          import java.net.URL
+          import javax.net.ssl.SNIHostName
+          import javax.net.ssl.SSLSocket
+          import javax.net.ssl.SSLSocketFactory
+
+          object ToolsHelper {
+              suspend fun checkPublicIp(): String = withContext(Dispatchers.IO) {
+                  try {
+                      val conn = URL("http://ip-api.com/json").openConnection() as HttpURLConnection
+                      conn.connectTimeout = 8000
+                      conn.readTimeout = 8000
+                      val body = conn.inputStream.bufferedReader().readText()
+                      val j = JSONObject(body)
+                      "IP Address: ${j.optString("query")}\\n" +
+                      "Country: ${j.optString("country")} (${j.optString("countryCode")})\\n" +
+                      "ISP / Operator: ${j.optString("isp")}"
+                  } catch (e: Exception) {
+                      "Failed to check IP: ${e.message}"
+                  }
+              }
+
+              suspend fun checkBugHost(host: String, port: Int, useSsl: Boolean): String = withContext(Dispatchers.IO) {
+                  val start = System.currentTimeMillis()
+                  try {
+                      val base = Socket()
+                      base.connect(InetSocketAddress(host.trim(), port), 8000)
+                      base.soTimeout = 8000
+                      val s: Socket = if (useSsl) {
+                          val sf = SSLSocketFactory.getDefault() as SSLSocketFactory
+                          val ssl = sf.createSocket(base, host.trim(), port, true) as SSLSocket
+                          val p = ssl.sslParameters
+                          p.serverNames = listOf(SNIHostName(host.trim()))
+                          ssl.sslParameters = p
+                          ssl.startHandshake()
+                          ssl
+                      } else base
+
+                      val req = "HEAD / HTTP/1.1\\r\\nHost: ${host.trim()}\\r\\nConnection: close\\r\\n\\r\\n"
+                      s.getOutputStream().write(req.toByteArray())
+                      s.getOutputStream().flush()
+                      val resp = s.getInputStream().bufferedReader().readLines().take(6).joinToString("\\n")
+                      s.close()
+                      val ms = System.currentTimeMillis() - start
+                      "Status: Reachable (${ms}ms)\\n\\n$resp"
+                  } catch (e: Exception) {
+                      "Status: Failed\\nError: ${e.message}"
+                  }
+              }
+          }
+          """)
+
+          # 11. Kotlin: ExportActivity.kt (Exact Flex Net Export Configuration UI)
+          write_file("app/src/main/java/com/mayanets/vpn/ExportActivity.kt", """
+          package com.mayanets.vpn
+
+          import android.app.AlertDialog
+          import android.app.DatePickerDialog
+          import android.app.TimePickerDialog
+          import android.content.Intent
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Bundle
+          import android.text.InputType
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.*
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.appcompat.widget.SwitchCompat
+          import androidx.core.content.FileProvider
+          import androidx.core.text.HtmlCompat
+          import java.io.File
+          import java.text.SimpleDateFormat
+          import java.util.*
+
+          class ExportActivity : AppCompatActivity() {
+              private val green = Color.parseColor("#1E6F34")
+              private var selectedExpireAt = 0L
+              private var selectedPassword = ""
+              private var selectedHwid = ""
+              private var selectedNetLock = "ALL"
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val cfg = PrefsStore.getActiveConfig(this)
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(Color.parseColor("#F3F6F4"))
+                  }
+
+                  // Top Green Header
+                  val topBar = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      setBackgroundColor(green)
+                      setPadding(dp(12), dp(14), dp(16), dp(14))
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  val backBtn = TextView(this).apply {
+                      text = "←"
+                      textSize = 22f
+                      setTextColor(Color.WHITE)
+                      setPadding(dp(4), 0, dp(14), 0)
+                      setOnClickListener { finish() }
+                  }
+                  val headerTitle = TextView(this).apply {
+                      text = "Export Configuration"
+                      textSize = 19f
+                      setTypeface(null, Typeface.BOLD)
+                      setTextColor(Color.WHITE)
+                  }
+                  topBar.addView(backBtn)
+                  topBar.addView(headerTitle)
+                  root.addView(topBar)
+
+                  val scroll = ScrollView(this)
+                  val content = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(14), dp(14), dp(14), dp(24))
+                  }
+
+                  // FILE Card
+                  val fileCard = makeCard()
+                  fileCard.addView(makeSectionLabel("FILE"))
+                  val fileNameInput = EditText(this).apply {
+                      hint = "File name"
+                      setText(cfg.name.replace(" ", "_"))
+                      background = makeOutlineBox()
+                      setPadding(dp(14), dp(12), dp(14), dp(12))
+                  }
+                  fileCard.addView(fileNameInput)
+                  content.addView(fileCard)
+
+                  // Security Banner Card
+                  val secBanner = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(dp(16), dp(16), dp(16), dp(16))
+                      background = GradientDrawable(
+                          GradientDrawable.Orientation.LEFT_RIGHT,
+                          intArrayOf(Color.parseColor("#1B6530"), Color.parseColor("#3B8D4E"))
+                      ).apply { cornerRadius = dp(14).toFloat() }
+                      layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
+                  }
+                  val secTextCol = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                  }
+                  secTextCol.addView(TextView(this).apply {
+                      text = "🛡  Security"
+                      textSize = 16f
+                      setTypeface(null, Typeface.BOLD)
+                      setTextColor(Color.WHITE)
+                  })
+                  secTextCol.addView(TextView(this).apply {
+                      text = "Lock configuration and prevent editing"
+                      textSize = 12f
+                      setTextColor(Color.parseColor("#E2F5E7"))
+                  })
+                  val lockSwitch = SwitchCompat(this).apply { isChecked = true }
+                  secBanner.addView(secTextCol)
+                  secBanner.addView(lockSwitch)
+                  content.addView(secBanner)
+
+                  // OPTIONS - PROTECTION EXTRAS Card
+                  val optCard = makeCard()
+                  optCard.addView(makeSectionLabel("⚙  OPTIONS"))
+                  optCard.addView(TextView(this).apply {
+                      text = "PROTECTION EXTRAS"
+                      textSize = 11f
+                      setTypeface(null, Typeface.BOLD)
+                      setTextColor(green)
+                      setPadding(0, dp(4), 0, dp(8))
+                  })
+
+                  val cbRoot = makeOptionRow(optCard, "🏛  Block rooted device")
+                  val cbNet = makeOptionRow(optCard, "📶  Network lock")
+                  val cbExpire = makeOptionRow(optCard, "📅  Expire Date")
+                  val cbAttest = makeOptionRow(optCard, "🛡  Device Attest")
+                  val cbPass = makeOptionRow(optCard, "🔒  Password lock")
+                  val cbHwid = makeOptionRow(optCard, "💳  HWID lock")
+                  val cbOfficial = makeOptionRow(optCard, "🛡  Play Store / Official APK only")
+
+                  cbNet.setOnCheckedChangeListener { _, checked ->
+                      if (checked) {
+                          val modes = arrayOf("Mobile Data Only", "Wi-Fi Only")
+                          AlertDialog.Builder(this)
+                              .setTitle("Select Allowed Network")
+                              .setItems(modes) { _, which ->
+                                  selectedNetLock = if (which == 0) "MOBILE" else "WIFI"
+                                  cbNet.text = "📶  Network lock (${modes[which]})"
+                              }
+                              .setOnCancelListener { cbNet.isChecked = false }
+                              .show()
+                      } else {
+                          selectedNetLock = "ALL"
+                          cbNet.text = "📶  Network lock"
+                      }
+                  }
+
+                  cbExpire.setOnCheckedChangeListener { _, checked ->
+                      if (checked) {
+                          val cal = Calendar.getInstance()
+                          DatePickerDialog(this, { _, y, m, d ->
+                              TimePickerDialog(this, { _, hh, mm ->
+                                  cal.set(y, m, d, hh, mm, 0)
+                                  selectedExpireAt = cal.timeInMillis
+                                  val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(selectedExpireAt))
+                                  cbExpire.text = "📅  Expire Date ($fmt)"
+                              }, 23, 59, true).show()
+                          }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show()
+                      } else {
+                          selectedExpireAt = 0L
+                          cbExpire.text = "📅  Expire Date"
+                      }
+                  }
+
+                  cbPass.setOnCheckedChangeListener { _, checked ->
+                      if (checked) {
+                          val inp = EditText(this).apply {
+                              hint = "Enter config password"
+                              inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                          }
+                          AlertDialog.Builder(this)
+                              .setTitle("Set Password Lock")
+                              .setView(inp)
+                              .setPositiveButton("Save") { _, _ -> selectedPassword = inp.text.toString() }
+                              .setNegativeButton("Cancel") { _, _ -> cbPass.isChecked = false }
+                              .show()
+                      } else selectedPassword = ""
+                  }
+
+                  cbHwid.setOnCheckedChangeListener { _, checked ->
+                      if (checked) {
+                          val inp = EditText(this).apply {
+                              hint = "Paste user's HWID (e.g. A1B2-C3D4-...)"
+                              setText(PrefsStore.getHwid(this@ExportActivity))
+                          }
+                          AlertDialog.Builder(this)
+                              .setTitle("Lock to Device HWID")
+                              .setView(inp)
+                              .setPositiveButton("Save") { _, _ -> selectedHwid = inp.text.toString().trim() }
+                              .setNegativeButton("Cancel") { _, _ -> cbHwid.isChecked = false }
+                              .show()
+                      } else selectedHwid = ""
+                  }
+
+                  content.addView(optCard)
+
+                  // RENEWAL LINK Card
+                  val renewCard = makeCard()
+                  renewCard.addView(makeSectionLabel("📅  RENEWAL LINK (OPTIONAL)"))
+                  val renewInput = EditText(this).apply {
+                      hint = "https://t.me/yourname"
+                      setText(cfg.renewalLink)
+                      background = makeOutlineBox()
+                      setPadding(dp(14), dp(12), dp(14), dp(12))
+                  }
+                  renewCard.addView(renewInput)
+                  content.addView(renewCard)
+
+                  // MESSAGE TO RECEIVER Card
+                  val msgCard = makeCard()
+                  msgCard.addView(makeSectionLabel("MESSAGE TO RECEIVER"))
+                  val defaultHtml = cfg.htmlMessage.ifEmpty {
+                      "<div style=\\"text-align:center\\"><b><span style=\\"background-color:#111827\\"><font color=\\"#ffffff\\"> MAYA </font></span><span style=\\"background-color:#16a34a\\"><font color=\\"#ffffff\\"> NET </font></span></b><br><br>Fast &amp; Secure Tunnel Configuration<br>Telegram: @mayanets</div>"
+                  }
+                  val msgInput = EditText(this).apply {
+                      setText(defaultHtml)
+                      minLines = 4
+                      gravity = Gravity.TOP
+                      background = makeOutlineBox()
+                      setPadding(dp(12), dp(12), dp(12), dp(12))
+                  }
+                  msgCard.addView(msgInput)
+
+                  val previewBtn = Button(this).apply {
+                      text = "Preview HTML"
+                      setTextColor(Color.WHITE)
+                      isAllCaps = false
+                      background = GradientDrawable().apply {
+                          setColor(green)
+                          cornerRadius = dp(10).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                          gravity = Gravity.END
+                          topMargin = dp(10)
+                      }
+                      setOnClickListener {
+                          val tv = TextView(this@ExportActivity).apply {
+                              text = HtmlCompat.fromHtml(msgInput.text.toString(), HtmlCompat.FROM_HTML_MODE_LEGACY)
+                              setPadding(dp(20), dp(16), dp(20), dp(16))
+                          }
+                          AlertDialog.Builder(this@ExportActivity)
+                              .setTitle("Message Preview")
+                              .setView(tv)
+                              .setPositiveButton("OK", null)
+                              .show()
+                      }
+                  }
+                  msgCard.addView(previewBtn)
+                  content.addView(msgCard)
+
+                  // Bottom Export Button
+                  val exportBtn = Button(this).apply {
+                      text = "🔗   Export (.maya)"
+                      textSize = 16f
+                      setTextColor(Color.WHITE)
+                      isAllCaps = false
+                      background = GradientDrawable().apply {
+                          setColor(green)
+                          cornerRadius = dp(12).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) }
+                      setOnClickListener {
+                          val fName = fileNameInput.text.toString().trim().ifEmpty { "MayaConfig" }
+                          val exportCfg = cfg.copy(
+                              id = UUID.randomUUID().toString(),
+                              name = fName,
+                              locked = lockSwitch.isChecked,
+                              blockRoot = cbRoot.isChecked,
+                              networkLock = selectedNetLock,
+                              expireAt = selectedExpireAt,
+                              deviceAttest = cbAttest.isChecked,
+                              passwordLock = if (cbPass.isChecked) selectedPassword else "",
+                              hwidLock = if (cbHwid.isChecked) selectedHwid else "",
+                              officialOnly = cbOfficial.isChecked,
+                              renewalLink = renewInput.text.toString().trim(),
+                              htmlMessage = msgInput.text.toString().trim()
+                          )
+                          val encrypted = MayaCrypto.encryptConfig(exportCfg)
+                          val outFile = File(cacheDir, "$fName.maya")
+                          outFile.writeText(encrypted)
+
+                          val uri = FileProvider.getUriForFile(this@ExportActivity, "$packageName.fileprovider", outFile)
+                          val share = Intent(Intent.ACTION_SEND).apply {
+                              type = "application/octet-stream"
+                              putExtra(Intent.EXTRA_STREAM, uri)
+                              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                          }
+                          startActivity(Intent.createChooser(share, "Export $fName.maya"))
+                      }
+                  }
+                  content.addView(exportBtn)
+
+                  scroll.addView(content)
+                  root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+                  setContentView(root)
+              }
+
+              private fun makeCard(): LinearLayout = LinearLayout(this).apply {
+                  orientation = LinearLayout.VERTICAL
+                  setPadding(dp(16), dp(14), dp(16), dp(14))
+                  background = GradientDrawable().apply {
+                      setColor(Color.WHITE)
+                      cornerRadius = dp(14).toFloat()
+                  }
+                  layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
+              }
+
+              private fun makeSectionLabel(label: String): TextView = TextView(this).apply {
+                  text = label
+                  textSize = 12f
+                  setTypeface(null, Typeface.BOLD)
+                  setTextColor(Color.parseColor("#5C6B61"))
+                  setPadding(0, 0, 0, dp(8))
+              }
+
+              private fun makeOutlineBox(): GradientDrawable = GradientDrawable().apply {
+                  setColor(Color.WHITE)
+                  setStroke(dp(1), Color.parseColor("#73A682"))
+                  cornerRadius = dp(10).toFloat()
+              }
+
+              private fun makeOptionRow(parent: LinearLayout, label: String): CheckBox {
+                  val cb = CheckBox(this).apply {
+                      text = label
+                      textSize = 14f
+                      setTextColor(Color.parseColor("#1F2933"))
+                      setPadding(dp(6), dp(8), dp(6), dp(8))
+                  }
+                  parent.addView(cb)
+                  return cb
+              }
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+          }
+          """)
+
+          # 12. Kotlin: MainActivity.kt (Full Flex Net Home / Logs / Tools + Drawer)
+          write_file("app/src/main/java/com/mayanets/vpn/MainActivity.kt", """
+          package com.mayanets.vpn
+
+          import android.Manifest
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.net.Uri
+          import android.net.VpnService
+          import android.os.Build
+          import android.os.Bundle
+          import android.text.InputType
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.*
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.appcompat.app.AppCompatDelegate
+          import androidx.core.content.ContextCompat
+          import androidx.core.text.HtmlCompat
+          import androidx.core.view.GravityCompat
+          import androidx.drawerlayout.widget.DrawerLayout
+          import com.google.android.material.tabs.TabLayout
+          import kotlinx.coroutines.*
+          import java.util.*
+
+          class MainActivity : AppCompatActivity() {
+              private val green = Color.parseColor("#1E6F34")
+              private lateinit var drawer: DrawerLayout
+              private lateinit var tabLayout: TabLayout
+              private lateinit var homeView: ScrollView
+              private lateinit var logsView: LinearLayout
+              private lateinit var toolsView: ScrollView
+
+              private lateinit var statusTitle: TextView
+              private lateinit var statusSub: TextView
+              private lateinit var timeRemainingTv: TextView
+              private lateinit var connectBtn: Button
+              private lateinit var serverNameTv: TextView
+              private lateinit var serverSubTv: TextView
+              private lateinit var selectedBannerTv: TextView
+              private lateinit var modeTv: TextView
+              private lateinit var htmlBannerTv: TextView
+              private lateinit var logsTv: TextView
+
+              private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+
+              private val vpnPermLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+                  if (res.resultCode == Activity.RESULT_OK) startVpnService()
+              }
+
+              private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                  if (uri != null) importMayaUri(uri)
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  AppCompatDelegate.setDefaultNightMode(
+                      if (PrefsStore.isDarkMode(this)) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+                  )
+                  super.onCreate(savedInstanceState)
+
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
+                  }
+
+                  if (PrefsStore.getLogs().isEmpty()) {
+                      PrefsStore.appendLog("Running on ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}")
+                      PrefsStore.appendLog("Application Version: V 1.0 - Maya Net VPN")
+                  }
+
+                  buildUi()
+                  refreshUiFromConfig()
+
+                  MayaVpnService.stateListener = { runOnUiThread { updateConnectionWidgets() } }
+                  PrefsStore.logListener = { runOnUiThread { logsTv.text = PrefsStore.getLogs().joinToString("\\n") } }
+
+                  intent?.data?.let { importMayaUri(it) }
+                  startExpiryTicker()
+              }
+
+              private fun buildUi() {
+                  drawer = DrawerLayout(this)
+
+                  val mainCol = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(Color.parseColor("#F3F6F4"))
+                  }
+
+                  // Top Bar
+                  val topBar = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      setBackgroundColor(green)
+                      setPadding(dp(14), dp(12), dp(14), dp(12))
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  val menuBtn = TextView(this).apply {
+                      text = "☰"
+                      textSize = 22f
+                      setTextColor(Color.WHITE)
+                      setPadding(dp(4), 0, dp(16), 0)
+                      setOnClickListener { drawer.openDrawer(GravityCompat.START) }
+                  }
+                  val appTitle = TextView(this).apply {
+                      text = "Maya Net VPN"
+                      textSize = 19f
+                      setTypeface(null, Typeface.BOLD)
+                      setTextColor(Color.WHITE)
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                  }
+                  val moreBtn = TextView(this).apply {
+                      text = "⋮"
+                      textSize = 22f
+                      setTextColor(Color.WHITE)
+                      setPadding(dp(12), 0, dp(6), 0)
+                      setOnClickListener { showTopMenu(it) }
+                  }
+                  topBar.addView(menuBtn)
+                  topBar.addView(appTitle)
+                  topBar.addView(moreBtn)
+                  mainCol.addView(topBar)
+
+                  // Tabs: Home | Logs | Tools
+                  tabLayout = TabLayout(this).apply {
+                      setBackgroundColor(green)
+                      setTabTextColors(Color.parseColor("#B8DFC2"), Color.WHITE)
+                      setSelectedTabIndicatorColor(Color.WHITE)
+                      addTab(newTab().setText("Home"))
+                      addTab(newTab().setText("Logs"))
+                      addTab(newTab().setText("Tools"))
+                  }
+                  mainCol.addView(tabLayout)
+
+                  val bodyContainer = FrameLayout(this)
+                  homeView = buildHomeTab()
+                  logsView = buildLogsTab()
+                  toolsView = buildToolsTab()
+
+                  bodyContainer.addView(homeView)
+                  bodyContainer.addView(logsView.apply { visibility = View.GONE })
+                  bodyContainer.addView(toolsView.apply { visibility = View.GONE })
+
+                  tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
+                      override fun onTabSelected(tab: TabLayout.Tab) {
+                          homeView.visibility = if (tab.position == 0) View.VISIBLE else View.GONE
+                          logsView.visibility = if (tab.position == 1) View.VISIBLE else View.GONE
+                          toolsView.visibility = if (tab.position == 2) View.VISIBLE else View.GONE
+                      }
+                      override fun onTabUnselected(tab: TabLayout.Tab) {}
+                      override fun onTabReselected(tab: TabLayout.Tab) {}
+                  })
+
+                  mainCol.addView(bodyContainer, LinearLayout.LayoutParams(-1, 0, 1f))
+                  drawer.addView(mainCol, DrawerLayout.LayoutParams(-1, -1))
+                  drawer.addView(buildNavigationDrawer())
+                  setContentView(drawer)
+              }
+
+              private fun buildHomeTab(): ScrollView {
+                  val scroll = ScrollView(this)
+                  val col = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(14), dp(14), dp(14), dp(24))
+                  }
+
+                  // Status & Connect Card
+                  val topCard = makeCard()
+                  val statusBox = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(14), dp(12), dp(14), dp(12))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#EEF3EF"))
+                          cornerRadius = dp(12).toFloat()
+                      }
+                  }
+                  statusTitle = TextView(this).apply {
+                      text = "●  Status Unknown"
+                      textSize = 16f
+                      setTypeface(null, Typeface.BOLD)
+                      setTextColor(Color.parseColor("#1F2933"))
+                  }
+                  statusSub = TextView(this).apply {
+                      text = "Ready to connect"
+                      textSize = 12f
+                      setTextColor(Color.parseColor("#5C6B61"))
+                  }
+                  statusBox.addView(statusTitle)
+                  statusBox.addView(statusSub)
+                  topCard.addView(statusBox)
+
+                  // Time Remaining Row
+                  val timeRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      setPadding(dp(2), dp(12), dp(2), dp(12))
+                  }
+                  timeRow.addView(TextView(this).apply {
+                      text = "⏱ Time remaining"
+                      textSize = 13f
+                      setTextColor(Color.parseColor("#4B5563"))
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                  })
+                  timeRemainingTv = TextView(this).apply {
+                      text = "Unlimited"
+                      textSize = 15f
+                      setTypeface(null, Typeface.BOLD)
+                      setTextColor(green)
+                  }
+                  timeRow.addView(timeRemainingTv)
+                  topCard.addView(timeRow)
+
+                  // Connect + Add Time Buttons
+                  val btnRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  connectBtn = Button(this).apply {
+                      text = "⏻   Connect"
+                      textSize = 16f
+                      setTextColor(Color.WHITE)
+                      isAllCaps = false
+                      background = GradientDrawable().apply {
+                          setColor(green)
+                          cornerRadius = dp(24).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(10) }
+                      setOnClickListener {
+                          if (MayaVpnService.isConnected) {
+                              startService(Intent(this@MainActivity, MayaVpnService::class.java).setAction(MayaVpnService.ACTION_STOP))
+                          } else {
+                              val prep = VpnService.prepare(this@MainActivity)
+                              if (prep != null) vpnPermLauncher.launch(prep) else startVpnService()
+                          }
+                      }
+                  }
+                  val addTimeBtn = Button(this).apply {
+                      text = "🕒\\nAdd time"
+                      textSize = 11f
+                      setTextColor(Color.WHITE)
+                      isAllCaps = false
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#1D63B8"))
+                          cornerRadius = dp(12).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(dp(84), dp(48))
+                      setOnClickListener {
+                          val link = PrefsStore.getActiveConfig(this@MainActivity).renewalLink
+                              .ifEmpty { "https://t.me/mayanets" }
+                          try {
+                              startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+                          } catch (_: Exception) {
+                              Toast.makeText(this@MainActivity, link, Toast.LENGTH_SHORT).show()
+                          }
+                      }
+                  }
+                  btnRow.addView(connectBtn)
+                  btnRow.addView(addTimeBtn)
+                  topCard.addView(btnRow)
+                  col.addView(topCard)
+
+                  // SERVER Card
+                  val serverCard = makeCard()
+                  serverCard.addView(TextView(this).apply {
+                      text = "SERVER"
+                      textSize = 12f
+                      setTypeface(null, Typeface.BOLD)
+                      setTextColor(Color.parseColor("#5C6B61"))
+                      setPadding(0, 0, 0, dp(8))
+                  })
+                  val srvRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  val srvSelector = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(12), dp(10), dp(12), dp(10))
+                      background = GradientDrawable().apply {
+                          setColor(Color.WHITE)
+                          setStroke(dp(1), Color.parseColor("#D1DDD5"))
+                          cornerRadius = dp(12).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) }
+                      setOnClickListener { showServerPicker() }
+                  }
+                  serverNameTv = TextView(this).apply {
+                      text = "🌐  Maya Default Server  ▾"
+                      textSize = 15f
+                      setTypeface(null, Typeface.BOLD)
+                      setTextColor(Color.parseColor("#111827"))
+                  }
+                  serverSubTv = TextView(this).apply {
+                      text = "SSL / TLS (SNI) + SSH"
+                      textSize = 12f
+                      setTextColor(Color.parseColor("#6B7280"))
+                  }
+                  srvSelector.addView(serverNameTv)
+                  srvSelector.addView(serverSubTv)
+
+                  val refreshBtn = Button(this).apply {
+                      text = "↻"
+                      textSize = 18f
+                      setTextColor(Color.WHITE)
+                      background = GradientDrawable().apply {
+                          setColor(green)
+                          cornerRadius = dp(12).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+                      setOnClickListener {
+                          refreshUiFromConfig()
+                          Toast.makeText(this@MainActivity, "Configuration refreshed", Toast.LENGTH_SHORT).show()
+                      }
+                  }
+                  srvRow.addView(srvSelector)
+                  srvRow.addView(refreshBtn)
+                  serverCard.addView(srvRow)
+
+                  selectedBannerTv = TextView(this).apply {
+                      text = "✔  Selected: Maya Default Server"
+                      textSize = 12f
+                      setTextColor(green)
+                      setPadding(dp(12), dp(8), dp(12), dp(8))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#E6F4EA"))
+                          cornerRadius = dp(10).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+                  }
+                  serverCard.addView(selectedBannerTv)
+                  col.addView(serverCard)
+
+                  // CONNECTION MODE Card
+                  val modeCard = makeCard().apply {
+                      setOnClickListener { showConnectionModeDialog() }
+                  }
+                  modeCard.addView(TextView(this).apply {
+                      text = "CONNECTION MODE"
+                      textSize = 12f
+                      setTypeface(null, Typeface.BOLD)
+                      setTextColor(Color.parseColor("#5C6B61"))
+                      setPadding(0, 0, 0, dp(8))
+                  })
+                  modeTv = TextView(this).apply {
+                      text = "→   SSL / TLS (SNI) + SSH"
+                      textSize = 15f
+                      setTypeface(null, Typeface.BOLD)
+                      setTextColor(Color.parseColor("#111827"))
+                      setPadding(dp(12), dp(12), dp(12), dp(12))
+                      background = GradientDrawable().apply {
+                          setColor(Color.WHITE)
+                          setStroke(dp(1), Color.parseColor("#D1DDD5"))
+                          cornerRadius = dp(12).toFloat()
+                      }
+                  }
+                  modeCard.addView(modeTv)
+                  col.addView(modeCard)
+
+                  // HTML Receiver Message Banner
+                  htmlBannerTv = TextView(this).apply {
+                      visibility = View.GONE
+                      setPadding(dp(14), dp(12), dp(14), dp(12))
+                      background = GradientDrawable().apply {
+                          setColor(Color.WHITE)
+                          cornerRadius = dp(14).toFloat()
+                      }
+                  }
+                  col.addView(htmlBannerTv)
+
+                  scroll.addView(col)
+                  return scroll
+              }
+
+              private fun buildLogsTab(): LinearLayout {
+                  val col = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(14), dp(14), dp(14), dp(14))
+                  }
+                  val bar = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.END
+                      setPadding(0, 0, 0, dp(8))
+                  }
+                  val copyBtn = Button(this).apply {
+                      text = "Copy"
+                      setOnClickListener {
+                          val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                          cm.setPrimaryClip(ClipData.newPlainText("logs", logsTv.text))
+                          Toast.makeText(this@MainActivity, "Logs copied", Toast.LENGTH_SHORT).show()
+                      }
+                  }
+                  val clearBtn = Button(this).apply {
+                      text = "Clear"
+                      setOnClickListener { PrefsStore.clearLogs() }
+                  }
+                  bar.addView(copyBtn)
+                  bar.addView(clearBtn)
+                  col.addView(bar)
+
+                  val scroll = ScrollView(this)
+                  logsTv = TextView(this).apply {
+                      text = PrefsStore.getLogs().joinToString("\\n")
+                      textSize = 12f
+                      setTextColor(Color.parseColor("#1F2933"))
+                      setPadding(dp(12), dp(12), dp(12), dp(12))
+                      background = GradientDrawable().apply {
+                          setColor(Color.WHITE)
+                          cornerRadius = dp(12).toFloat()
+                      }
+                  }
+                  scroll.addView(logsTv)
+                  col.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+                  return col
+              }
+
+              private fun buildToolsTab(): ScrollView {
+                  val scroll = ScrollView(this)
+                  val col = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(14), dp(14), dp(14), dp(24))
+                  }
+                  col.addView(makeToolItem("Check IP", "See your public IP without a browser") {
+                      val dlg = AlertDialog.Builder(this).setTitle("Checking Public IP...").setMessage("Please wait...").show()
+                      uiScope.launch {
+                          val res = ToolsHelper.checkPublicIp()
+                          dlg.setTitle("Public IP Info")
+                          dlg.setMessage(res)
+                      }
+                  })
+                  col.addView(makeToolItem("Host Checker", "Check Bug Host / SNI header information") {
+                      showHostCheckerDialog()
+                  })
+                  col.addView(makeToolItem("Day / Night Mode", "Switch Light / Dark theme") {
+                      val next = !PrefsStore.isDarkMode(this)
+                      PrefsStore.setDarkMode(this, next)
+                      AppCompatDelegate.setDefaultNightMode(
+                          if (next) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+                      )
+                  })
+                  col.addView(makeToolItem("Share Wi-Fi hotspot via proxy", "Local SOCKS5 proxy: 127.0.0.1:10808") {
+                      val next = !PrefsStore.isHotspotProxyOn(this)
+                      PrefsStore.setHotspotProxyOn(this, next)
+                      Toast.makeText(this, if (next) "Hotspot Proxy Enabled (Port 10808)" else "Hotspot Proxy Disabled", Toast.LENGTH_SHORT).show()
+                  })
+                  scroll.addView(col)
+                  return scroll
+              }
+
+              private fun buildNavigationDrawer(): LinearLayout {
+                  val nav = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(Color.WHITE)
+                      layoutParams = DrawerLayout.LayoutParams(dp(290), -1, GravityCompat.START)
+                  }
+                  val header = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setPadding(dp(16), dp(28), dp(16), dp(24))
+                      background = GradientDrawable().apply {
+                          setColor(green)
+                          cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat())
+                      }
+                  }
+                  val logo = ImageView(this).apply {
+                      setImageResource(R.drawable.ic_maya_logo)
+                      layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
+                  }
+                  header.addView(logo)
+                  header.addView(TextView(this).apply {
+                      text = "Maya Net VPN"
+                      textSize = 20f
+                      setTypeface(null, Typeface.BOLD)
+                      setTextColor(Color.WHITE)
+                      setPadding(0, dp(10), 0, dp(2))
+                  })
+                  header.addView(TextView(this).apply {
+                      text = "Secure networking suite"
+                      textSize = 12f
+                      setTextColor(Color.parseColor("#D1FAE5"))
+                  })
+                  nav.addView(header)
+
+                  val items = listOf(
+                      "📋  Logs" to { tabLayout.getTabAt(1)?.select() },
+                      "💳  HWID (Device ID)" to { showHwidDialog() },
+                      "⚙  SSH & Payload Settings" to { showSshSettingsDialog() },
+                      "🚀  V2Ray / Hysteria Settings" to { showTunnelSettingsDialog() },
+                      "📥  Import Configuration (.maya)" to { importLauncher.launch(arrayOf("*/*")) },
+                      "📤  Export Configuration (.maya)" to { startActivity(Intent(this, ExportActivity::class.java)) },
+                      "ℹ  About" to {
+                          AlertDialog.Builder(this)
+                              .setTitle("Maya Net VPN")
+                              .setMessage("Version 1.0.0\\nSupports SSH, SSL/TLS SNI, HTTP Payload, Hysteria UDP, and V2Ray/VLESS with AES-256 .maya lock.")
+                              .setPositiveButton("OK", null).show()
+                      },
+                      "🚪  Exit" to { finish() }
+                  )
+                  items.forEach { (label, action) ->
+                      nav.addView(TextView(this).apply {
+                          text = label
+                          textSize = 15f
+                          setTextColor(Color.parseColor("#1F2933"))
+                          setPadding(dp(20), dp(14), dp(20), dp(14))
+                          setOnClickListener {
+                              drawer.closeDrawer(GravityCompat.START)
+                              action()
+                          }
+                      })
+                  }
+                  return nav
+              }
+
+              private fun showConnectionModeDialog() {
+                  val cfg = PrefsStore.getActiveConfig(this)
+                  if (cfg.locked) {
+                      Toast.makeText(this, "🔒 Locked configuration cannot be modified", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  val modes = ConnectionMode.values()
+                  val names = modes.map { it.title }.toTypedArray()
+                  val checked = modes.indexOf(cfg.mode)
+                  AlertDialog.Builder(this)
+                      .setTitle("Choose connection mode")
+                      .setSingleChoiceItems(names, checked) { dlg, which ->
+                          cfg.mode = modes[which]
+                          PrefsStore.saveActiveConfig(this, cfg)
+                          refreshUiFromConfig()
+                          dlg.dismiss()
+                      }
+                      .setNegativeButton("CANCEL", null)
+                      .show()
+              }
+
+              private fun showSshSettingsDialog() {
+                  val cfg = PrefsStore.getActiveConfig(this)
+                  if (cfg.locked) {
+                      Toast.makeText(this, "🔒 Configuration is locked", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(18), dp(10), dp(18), dp(6))
+                  }
+                  val nameIn = EditText(this).apply { hint = "Profile Name"; setText(cfg.name) }
+                  val hostIn = EditText(this).apply { hint = "SSH Host / IP"; setText(cfg.sshHost) }
+                  val portIn = EditText(this).apply { hint = "Port (443 or 22)"; inputType = InputType.TYPE_CLASS_NUMBER; setText(cfg.sshPort.toString()) }
+                  val userIn = EditText(this).apply { hint = "SSH Username"; setText(cfg.sshUser) }
+                  val passIn = EditText(this).apply { hint = "SSH Password"; setText(cfg.sshPass) }
+                  val sniIn = EditText(this).apply { hint = "Bug Host (SNI)"; setText(cfg.sni) }
+                  val proxyIn = EditText(this).apply { hint = "Proxy Host:Port (Optional)"; setText(if (cfg.proxyHost.isNotEmpty()) "${cfg.proxyHost}:${cfg.proxyPort}" else "") }
+                  val payloadIn = EditText(this).apply { hint = "HTTP Payload"; setText(cfg.payload); minLines = 3 }
+
+                  listOf(nameIn, hostIn, portIn, userIn, passIn, sniIn, proxyIn, payloadIn).forEach { box.addView(it) }
+                  val sc = ScrollView(this).apply { addView(box) }
+
+                  AlertDialog.Builder(this)
+                      .setTitle("SSH / SNI / Payload Settings")
+                      .setView(sc)
+                      .setPositiveButton("Save") { _, _ ->
+                          cfg.name = nameIn.text.toString().ifEmpty { "Maya SSH Server" }
+                          cfg.sshHost = hostIn.text.toString().trim()
+                          cfg.sshPort = portIn.text.toString().toIntOrNull() ?: 443
+                          cfg.sshUser = userIn.text.toString().trim()
+                          cfg.sshPass = passIn.text.toString()
+                          cfg.sni = sniIn.text.toString().trim()
+                          val px = proxyIn.text.toString().trim()
+                          if (px.contains(":")) {
+                              cfg.proxyHost = px.substringBefore(":")
+                              cfg.proxyPort = px.substringAfter(":").toIntOrNull() ?: 8080
+                          } else {
+                              cfg.proxyHost = px
+                          }
+                          cfg.payload = payloadIn.text.toString()
+                          PrefsStore.saveActiveConfig(this, cfg)
+                          refreshUiFromConfig()
+                      }
+                      .setNegativeButton("Cancel", null)
+                      .show()
+              }
+
+              private fun showTunnelSettingsDialog() {
+                  val cfg = PrefsStore.getActiveConfig(this)
+                  if (cfg.locked) {
+                      Toast.makeText(this, "🔒 Configuration is locked", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(18), dp(12), dp(18), dp(6))
+                  }
+                  val nameIn = EditText(this).apply { hint = "Server Name"; setText(cfg.name) }
+                  val uriIn = EditText(this).apply { hint = "Paste vless://, vmess://, trojan://, or hysteria2://"; setText(cfg.tunnelUri); minLines = 3 }
+                  val sniIn = EditText(this).apply { hint = "Override Bug Host (SNI) - Optional"; setText(cfg.sni) }
+                  box.addView(nameIn); box.addView(uriIn); box.addView(sniIn)
+
+                  AlertDialog.Builder(this)
+                      .setTitle("V2Ray / Hysteria UDP Settings")
+                      .setView(box)
+                      .setPositiveButton("Save") { _, _ ->
+                          cfg.name = nameIn.text.toString().ifEmpty { "Maya Tunnel" }
+                          cfg.tunnelUri = uriIn.text.toString().trim()
+                          cfg.sni = sniIn.text.toString().trim()
+                          if (cfg.mode.group == "SSH") {
+                              cfg.mode = if (cfg.tunnelUri.startsWith("hy")) ConnectionMode.HYSTERIA_UDP else ConnectionMode.V2RAY_VLESS
+                          }
+                          PrefsStore.saveActiveConfig(this, cfg)
+                          refreshUiFromConfig()
+                      }
+                      .setNegativeButton("Cancel", null)
+                      .show()
+              }
+
+              private fun showHostCheckerDialog() {
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(18), dp(12), dp(18), dp(6))
+                  }
+                  val hostIn = EditText(this).apply { hint = "Bug Host / SNI (e.g. m.facebook.com)" }
+                  val portIn = EditText(this).apply { hint = "Port (443 or 80)"; setText("443"); inputType = InputType.TYPE_CLASS_NUMBER }
+                  val sslCb = CheckBox(this).apply { text = "Use SSL / TLS (SNI)"; isChecked = true }
+                  box.addView(hostIn); box.addView(portIn); box.addView(sslCb)
+
+                  AlertDialog.Builder(this)
+                      .setTitle("Host Checker")
+                      .setView(box)
+                      .setPositiveButton("Check") { _, _ ->
+                          val h = hostIn.text.toString().trim()
+                          val p = portIn.text.toString().toIntOrNull() ?: 443
+                          if (h.isNotEmpty()) {
+                              val resDlg = AlertDialog.Builder(this).setTitle("Testing $h:$p...").setMessage("Connecting...").show()
+                              uiScope.launch {
+                                  val out = ToolsHelper.checkBugHost(h, p, sslCb.isChecked)
+                                  resDlg.setTitle("Host Checker Result")
+                                  resDlg.setMessage(out)
+                              }
+                          }
+                      }
+                      .setNegativeButton("Cancel", null)
+                      .show()
+              }
+
+              private fun showHwidDialog() {
+                  val hwid = PrefsStore.getHwid(this)
+                  AlertDialog.Builder(this)
+                      .setTitle("Your Device HWID")
+                      .setMessage("Share this ID with the config creator if HWID Lock is enabled:\\n\\n$hwid")
+                      .setPositiveButton("Copy HWID") { _, _ ->
+                          val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                          cm.setPrimaryClip(ClipData.newPlainText("HWID", hwid))
+                          Toast.makeText(this, "HWID Copied!", Toast.LENGTH_SHORT).show()
+                      }
+                      .setNegativeButton("Close", null)
+                      .show()
+              }
+
+              private fun showServerPicker() {
+                  val list = PrefsStore.getProfiles(this)
+                  val titles = list.map { (if (it.locked) "🔒 " else "") + it.name }.toTypedArray()
+                  AlertDialog.Builder(this)
+                      .setTitle("Choose server")
+                      .setItems(titles) { _, which ->
+                          PrefsStore.saveActiveConfig(this, list[which])
+                          refreshUiFromConfig()
+                      }
+                      .setNegativeButton("CANCEL", null)
+                      .show()
+              }
+
+              private fun showTopMenu(anchor: View) {
+                  val pm = PopupMenu(this, anchor)
+                  pm.menu.add("Import Configuration (.maya)")
+                  pm.menu.add("Export Configuration (.maya)")
+                  pm.menu.add("Clear Settings/Data")
+                  pm.menu.add("Exit")
+                  pm.setOnMenuItemClickListener { item ->
+                      when (item.title.toString()) {
+                          "Import Configuration (.maya)" -> importLauncher.launch(arrayOf("*/*"))
+                          "Export Configuration (.maya)" -> startActivity(Intent(this, ExportActivity::class.java))
+                          "Clear Settings/Data" -> {
+                              PrefsStore.clearAll(this)
+                              refreshUiFromConfig()
+                              Toast.makeText(this, "Settings cleared", Toast.LENGTH_SHORT).show()
+                          }
+                          "Exit" -> finish()
+                      }
+                      true
+                  }
+                  pm.show()
+              }
+
+              private fun importMayaUri(uri: Uri) {
+                  try {
+                      val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: return
+                      if (MayaCrypto.requiresPassword(raw)) {
+                          val inp = EditText(this).apply {
+                              hint = "Enter config password"
+                              inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                          }
+                          AlertDialog.Builder(this)
+                              .setTitle("🔒 Password Protected .maya")
+                              .setView(inp)
+                              .setPositiveButton("Unlock") { _, _ ->
+                                  finishImport(raw, inp.text.toString())
+                              }
+                              .setNegativeButton("Cancel", null)
+                              .show()
+                      } else {
+                          finishImport(raw, "")
+                      }
+                  } catch (e: Exception) {
+                      Toast.makeText(this, "Import error: ${e.message}", Toast.LENGTH_LONG).show()
+                  }
+              }
+
+              private fun finishImport(raw: String, pass: String) {
+                  try {
+                      val cfg = MayaCrypto.decryptConfig(raw, pass)
+                      val secErr = MayaCrypto.validateSecurity(this, cfg)
+                      if (secErr != null) {
+                          AlertDialog.Builder(this).setTitle("Access Denied").setMessage(secErr).setPositiveButton("OK", null).show()
+                          return
+                      }
+                      PrefsStore.saveActiveConfig(this, cfg)
+                      refreshUiFromConfig()
+                      PrefsStore.appendLog("Imported .maya config: ${cfg.name}")
+                      Toast.makeText(this, "Imported: ${cfg.name}", Toast.LENGTH_SHORT).show()
+                  } catch (e: Exception) {
+                      Toast.makeText(this, "Wrong password or corrupted .maya file", Toast.LENGTH_LONG).show()
+                  }
+              }
+
+              private fun refreshUiFromConfig() {
+                  val cfg = PrefsStore.getActiveConfig(this)
+                  val lockBadge = if (cfg.locked) "🔒 " else ""
+                  serverNameTv.text = "🌐  $lockBadge${cfg.name}  ▾"
+                  serverSubTv.text = cfg.mode.title
+                  selectedBannerTv.text = "✔  Selected: $lockBadge${cfg.name}"
+                  modeTv.text = "→   ${cfg.mode.title}"
+                  if (cfg.htmlMessage.isNotEmpty()) {
+                      htmlBannerTv.visibility = View.VISIBLE
+                      htmlBannerTv.text = HtmlCompat.fromHtml(cfg.htmlMessage, HtmlCompat.FROM_HTML_MODE_LEGACY)
+                  } else {
+                      htmlBannerTv.visibility = View.GONE
+                  }
+                  updateConnectionWidgets()
+              }
+
+              private fun updateConnectionWidgets() {
+                  val conn = MayaVpnService.isConnected
+                  statusTitle.text = (if (conn) "🟢  " else "●  ") + MayaVpnService.statusText
+                  statusSub.text = MayaVpnService.subStatusText
+                  connectBtn.text = if (conn) "⏻   Disconnect" else "⏻   Connect"
+                  (connectBtn.background as? GradientDrawable)?.setColor(
+                      if (conn) Color.parseColor("#DC2626") else green
+                  )
+              }
+
+              private fun startExpiryTicker() {
+                  uiScope.launch {
+                      while (isActive) {
+                          val exp = PrefsStore.getActiveConfig(this@MainActivity).expireAt
+                          if (exp <= 0L) {
+                              timeRemainingTv.text = "Unlimited"
+                          } else {
+                              val diff = exp - System.currentTimeMillis()
+                              if (diff <= 0L) {
+                                  timeRemainingTv.text = "EXPIRED"
+                              } else {
+                                  val sec = diff / 1000
+                                  val d = sec / 86400
+                                  val h = (sec % 86400) / 3600
+                                  val m = (sec % 3600) / 60
+                                  val s = sec % 60
+                                  timeRemainingTv.text = if (d > 0) String.format("%dd %02d:%02d:%02d", d, h, m, s)
+                                  else String.format("%02d:%02d:%02d", h, m, s)
+                              }
+                          }
+                          delay(1000)
+                      }
+                  }
+              }
+
+              private fun startVpnService() {
+                  startService(Intent(this, MayaVpnService::class.java).setAction(MayaVpnService.ACTION_START))
+              }
+
+              private fun makeCard(): LinearLayout = LinearLayout(this).apply {
+                  orientation = LinearLayout.VERTICAL
+                  setPadding(dp(16), dp(14), dp(16), dp(14))
+                  background = GradientDrawable().apply {
+                      setColor(Color.WHITE)
+                      cornerRadius = dp(16).toFloat()
+                  }
+                  layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
+              }
+
+              private fun makeToolItem(title: String, sub: String, onClick: () -> Unit): LinearLayout {
+                  val card = makeCard().apply { setOnClickListener { onClick() } }
+                  card.addView(TextView(this).apply {
+                      text = "$title   ›"
+                      textSize = 16f
+                      setTypeface(null, Typeface.BOLD)
+                      setTextColor(Color.parseColor("#111827"))
+                  })
+                  card.addView(TextView(this).apply {
+                      text = sub
+                      textSize = 12f
+                      setTextColor(Color.parseColor("#6B7280"))
+                      setPadding(0, dp(3), 0, 0)
+                  })
+                  return card
+              }
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+              override fun onDestroy() {
+                  uiScope.cancel()
+                  super.onDestroy()
+              }
+          }
+          """)
+          EOF
+          python3 /tmp/gen_maya.py
+
+      - name: Download VPN Core Binaries (Xray & Tun2Socks)
+        run: |
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cd /tmp
+          curl -L -s -o xray.zip "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-android-arm64-v8a.zip"
+          unzip -o xray.zip xray -d /tmp/xray_out || true
+          if [ -f /tmp/xray_out/xray ]; then
+            cp /tmp/xray_out/xray "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libxray.so"
+            chmod 755 "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libxray.so"
+          fi
+
+          V2_URL=$(curl -s https://api.github.com/repos/2dust/v2rayNG/releases/latest | grep "browser_download_url.*arm64-v8a.apk" | head -n 1 | cut -d '"' -f 4)
+          if [ -n "$V2_URL" ]; then
+            curl -L -s -o v2.apk "$V2_URL"
+            unzip -o v2.apk "lib/arm64-v8a/libtun2socks.so" -d /tmp/v2_out || true
+            if [ -f /tmp/v2_out/lib/arm64-v8a/libtun2socks.so ]; then
+              cp /tmp/v2_out/lib/arm64-v8a/libtun2socks.so "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libtun2socks.so"
+              chmod 755 "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libtun2socks.so"
+            fi
+          fi
+
+      - name: Setup Gradle Wrapper
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Signing Keystore
+        run: |
+          keytool -genkeypair -v -keystore maya-release.jks -keyalg RSA -keysize 2048 -validity 10000 \
+            -alias maya -storepass mayanets123 -keypass mayanets123 \
+            -dname "CN=Maya Net VPN, OU=MayaNet, O=MayaNet, L=Addis Ababa, C=ET"
+          cat << 'EOF' > keystore.properties
+          storeFile=../maya-release.jks
+          storePassword=mayanets123
+          keyAlias=maya
+          keyPassword=mayanets123
+          EOF
+
+      - name: Build Maya Net VPN APK
+        run: |
+          gradle wrapper --gradle-version 8.7
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Upload Maya Net VPN APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Maya-Net-VPN-arm64-v8a
+          path: app/build/outputs/apk/release/*.apk
